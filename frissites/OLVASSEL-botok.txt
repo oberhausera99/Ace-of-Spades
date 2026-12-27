@@ -36,7 +36,12 @@ legfeljebb 45 másodperc van hátra). Építeni és ásni nem lehet. A fegyvercs
 
 A lista a `palyak` mappából készül: minden `.vxl` egy szerver, a mellé tett azonos nevű `.txt` a pálya
 pyspades-féle leírása. Ha abban `'arena': True` és a két csapat kezdőhelye szerepel, a pálya aréna lesz, különben CTF.
-Bármikor tehetsz be újakat. A pályák a saját készítőik munkái, ezért ebben a tárolóban nincsenek benne.
+Az `.ngmap` (tömörített pályaformátum) is jó. Bármikor tehetsz be újakat. A pályák a saját készítőik munkái, ezért ebben a tárolóban nincsenek benne.
+
+Az **aloha.pk arena (top10)** szerver a régi aloha.pk szerver 2012-ben leírt 13 pályáját forgatja. A hiányzó tízet a frissítő
+tölti le közvetlenül a [pályaarchívumból](https://github.com/Shoot-and-Destroy/maps) (`archivum.txt`). Készítőik: AVuKY (avstorage, avseafort,
+avsmallfortress), Dany0 (indiaarena), Kaprekar (facingworldsarena), Serious_Sim (generator2), MoJo és miniholk (prisonbreak),
+LinktersHD és AVuKY (Nuketown), Serious_Sim, BuffetOfLies, Dany0 és komerad123 (rigReloaded), EssigGurkenFred (abandoned stronghold).
 
 ## Beállítások
 
@@ -64,4 +69,4 @@ a `client_test` egy futó szerverhez csatlakozva ellenőrzi a játékmenetet
 
 ## Licenc
 
-GPLv3. A mozgásfizika a ZeroSpades/OpenSpades kódján alapul. A `third_party/enet` MIT licencű.
+GPLv3. A mozgásfizika a ZeroSpades/OpenSpades kódján alapul. A `third_party/enet` és a `third_party/ngmap` MIT, a `third_party/zstd` BSD licencű.
