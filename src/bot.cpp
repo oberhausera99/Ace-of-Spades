@@ -50,7 +50,7 @@ bool walkable(const Game& g, const Player& p, float yaw, float dist) {
 }
 
 // Can the 0.9 wide body slide straight to (tx,ty) without touching a wall? One-block steps are fine.
-bool corridor(const Game& g, const Player& p, float tx, float ty, int feet) {
+bool corridor(const Game& g, const Player& p, float tx, float ty, int feet, bool drop = false) {
 	float dx = tx - p.pos.x, dy = ty - p.pos.y, l = std::sqrt(dx * dx + dy * dy);
 	for (float t = .3f; t < l + .3f; t += .3f) {
 		float f = std::min(1.f, t / std::max(l, .01f)), x = p.pos.x + dx * f, y = p.pos.y + dy * f;
@@ -59,7 +59,7 @@ bool corridor(const Game& g, const Player& p, float tx, float ty, int feet) {
 			for (int z = feet - 3; z <= feet - 2; z++)
 				if (g.map.solid(cx, cy, z)) return false;
 		}
-		bool floor = false; // nor over a gap
+		bool floor = drop; // nor over a gap, unless jumping down is the plan
 		for (int z = feet - 1; z <= feet + 2 && !floor; z++) floor = z >= 63 || g.map.solid((int)std::floor(x), (int)std::floor(y), z);
 		if (!floor) return false;
 	}
@@ -140,14 +140,50 @@ void planCover(Game& g, Player& p, V3 enemy) {
 	a.nextCover = g.now + rnd(9, 18);
 }
 
+// The planner knows cells, but a body is almost one block wide: at an edge its middle may hang over
+// nothing. Then the closest cell with a way out is where the route starts.
+bool anchor(const Game& g, const Player& p, int feet, NavData::Step& out) {
+	int px = (int)std::floor(p.pos.x), py = (int)std::floor(p.pos.y);
+	if (!g.navd) return false;
+	auto leads = [&](int x, int y, int level) {
+		for (int t = 0; t < NavData::TARGETS; t++)
+			if (g.navd->distance(t, x, y, level) != NavData::FAR_) return true;
+		return false;
+	};
+	int own = g.navd->levelNear(px, py, feet, 2);
+	if (own < 0 || !leads(px, py, own)) // stepping off a ledge: over the middle of the gap one falls
+		for (int z = feet + 1; z <= feet + NavData::MAX_DROP + 1 && z <= 64; z++) {
+			int L = g.navd->levelNear(px, py, z, 0);
+			if (L < 0) continue;
+			if (!g.navd->clearBetween(px, py, feet - 3, L - 1) || !leads(px, py, L)) break;
+			out = {px, py, L};
+			return true;
+		}
+	float best = 1e9f;
+	for (int R = 0; R <= 4 && best > 1e8f; R += 2) // the own cell first, then around it
+		for (int y = py - R; y <= py + R; y++)
+			for (int x = px - R; x <= px + R; x++) {
+				int L = g.navd->levelNear(x, y, feet, 2);
+				if (L < 0 || !leads(x, y, L)) continue;
+				if (x == px && y == py) {
+					out = {x, y, L};
+					return true;
+				}
+				float d = std::hypot(x + .5f - p.pos.x, y + .5f - p.pos.y) + std::abs(L - feet) * .5f;
+				if (!corridor(g, p, x + .5f, y + .5f, std::min(feet, L))) d += 4;
+				if (d < best) best = d, out = {x, y, L};
+			}
+	return best < 1e8f;
+}
+
 // Arena: patrol between places, hold them for a while, or hunt.
-V3 pickSpot(Game& g, Player& p, int feet) {
+V3 pickSpot(Game& g, Player& p, int x, int y, int feet) {
 	BotBrain& a = p.ai;
-	int x = (int)std::floor(p.pos.x), y = (int)std::floor(p.pos.y), mine = g.aliveCount(p.team), theirs = g.aliveCount(1 - p.team);
+	int mine = g.aliveCount(p.team), theirs = g.aliveCount(1 - p.team);
 	auto dist = [&](int t) { return g.navd ? g.navd->distance(t, x, y, feet) : NavData::FAR_; };
 	if (a.spot >= 0) {
 		int d = dist(a.spot);
-		if (!a.arrived && d <= 25) {
+		if (!a.arrived && d <= 25 && g.now - g.phaseStart > 8) {
 			a.arrived = true;
 			a.holdUntil = a.spotUntil = g.now + (a.spot < 2 ? 0 : rnd(1, 4) * (a.role == 1 ? 2.5f : 1) * (mine < theirs ? 1.6f : 1));
 		}
@@ -156,7 +192,8 @@ V3 pickSpot(Game& g, Player& p, int feet) {
 	if (a.spot < 0) {
 		float t = g.now - g.phaseStart, hunt = .35f + (mine > theirs ? .2f : mine < theirs ? -.15f : 0) + (t > 60 ? .35f : 0) - (a.role == 1 ? .2f : 0);
 		a.spot = rnd() < (t < 8 ? .25f : hunt) ? p.team : rndi(2, NavData::TARGETS - 1);
-		for (int k = 0; k < 6 && dist(a.spot) == NavData::FAR_; k++) a.spot = rndi(0, 3) ? rndi(2, NavData::TARGETS - 1) : p.team;
+		int tooClose = t < 10 ? 200 : 0; // do not linger at the start
+		for (int k = 0; k < 12 && (dist(a.spot) == NavData::FAR_ || (k < 8 && dist(a.spot) < tooClose)); k++) a.spot = rndi(0, 3) ? rndi(2, NavData::TARGETS - 1) : p.team;
 		if (dist(a.spot) == NavData::FAR_) a.spot = -1;
 		a.arrived = false;
 		a.holdUntil = 0;
@@ -235,7 +272,9 @@ void botThink(Game& g, Player& p, float dt) {
 	int goal = 0, target;
 	V3 goalPos;
 	bool lowOnStuff = !g.arena && ((p.stock + p.clip < W.clip) || (p.hp < 35 && !visible));
-	if (g.arena) goalPos = pickSpot(g, p, feet);
+	NavData::Step at{px, py, feet};
+	bool astray = anchor(g, p, feet, at) && (at.x != px || at.y != py || at.level > feet + 2);
+	if (g.arena) goalPos = pickSpot(g, p, at.x, at.y, at.level);
 	else if (carrying || lowOnStuff) goal = 2 + p.team, goalPos = g.basePos[p.team];
 	else if (a.role == 1 || (a.role == 2 && g.carrier[p.team] >= 0)) goal = p.team; // guard / chase our own intel
 	else goal = 1 - p.team;
@@ -248,10 +287,15 @@ void botThink(Game& g, Player& p, float dt) {
 	bool jump = false, climbing = false;
 	a.wantMove = true;
 	NavData::Step st[6];
-	int n = g.navd && target >= 0 ? g.navd->follow(target, px, py, feet, st, 6) : 0;
+	int n = g.navd && target >= 0 ? g.navd->follow(target, at.x, at.y, at.level, st, 6) : 0;
+	if (astray) st[0] = at, n = 1; // back onto the route first
 	float radius = a.role == 1 ? 16.f : 9.f;
 	if (post && goalDist >= radius) a.wanderUntil = 0; // head inwards first when coming back
-	if (g.arena && (g.now < a.holdUntil || n == 0)) a.wantMove = false;
+	if (g.arena && n == 0 && g.now >= a.holdUntil) { // no way known from here: try something
+		if (g.now > a.wanderUntil) a.wanderUntil = g.now + rnd(.5f, 1.5f), a.wanderYaw = rnd(-3.14f, 3.14f);
+		a.moveYaw = a.wanderYaw;
+		a.wantMove = walkable(g, p, a.moveYaw, 2);
+	} else if (g.arena && g.now < a.holdUntil && !astray) a.wantMove = false;
 	else if (post && goalDist < radius) {
 		if (g.now > a.wanderUntil) {
 			a.wanderUntil = g.now + rnd(1.5f, 5);
@@ -265,7 +309,7 @@ void botThink(Game& g, Player& p, float dt) {
 		int k = 0; // look a little ahead for a smooth walk, but never cut a corner
 		while (k + 1 < std::min(n, 5) && std::abs(st[k + 1].level - feet) <= 1 && corridor(g, p, st[k + 1].x + .5f, st[k + 1].y + .5f, feet)) k++;
 		float tx = st[k].x + .5f, ty = st[k].y + .5f;
-		if (k == 0 && !corridor(g, p, tx, ty, std::min(feet, st[0].level)) && (V3(px + .5f, py + .5f, 0) - V3(p.pos.x, p.pos.y, 0)).len() > .2f) tx = px + .5f, ty = py + .5f;
+		if (!astray && k == 0 && !corridor(g, p, tx, ty, std::min(feet, st[0].level), st[0].level > feet + 2) && (V3(px + .5f, py + .5f, 0) - V3(p.pos.x, p.pos.y, 0)).len() > .2f) tx = px + .5f, ty = py + .5f;
 		a.moveYaw = std::atan2(ty - p.pos.y, tx - p.pos.x);
 		int prev = feet;
 		for (int i = 0; i < std::min(n, 3); i++) {
@@ -474,6 +518,12 @@ void botThink(Game& g, Player& p, float dt) {
 	p.dir = fromAngles(a.yaw, a.pitch);
 
 	// ---- legs
+	if (g.arena && g.info.waterDamage && a.wantMove && feet < 58) // never over the edge into deadly water
+		for (float r : {.6f, 1.2f}) {
+			int x = (int)std::floor(p.pos.x + std::cos(a.moveYaw) * r), y = (int)std::floor(p.pos.y + std::sin(a.moveYaw) * r), z = std::max(0, feet - 3);
+			while (z < 63 && !g.map.solid(x, y, z)) z++;
+			if (z >= 61) a.wantMove = jump = false, a.strafe = -a.strafe;
+		}
 	uint8_t in = a.wantMove ? wasd(a.yaw, a.moveYaw) : 0;
 	if (crouch) in |= IN_CROUCH;
 	if (jump && !crouch) in |= IN_JUMP;

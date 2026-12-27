@@ -254,6 +254,26 @@ void Game::arenaTick() {
 		for (auto& p : pl)
 			if (p.active() && p.alive) hazards(p);
 	}
+	if (verbose) { // who has not left the spawn?
+		static V3 from[MAXP];
+		static float round = -1;
+		static int step = 0;
+		if (round != phaseStart) {
+			round = phaseStart, step = 0;
+			for (auto& p : pl) from[p.id] = p.pos;
+		}
+		if (now - phaseStart > (step ? 25 : 10) && step < 2) {
+			int still = 0, all = 0;
+			for (auto& p : pl) {
+				if (!p.active() || !p.alive || !p.bot) continue;
+				all++;
+				if ((p.pos - from[p.id]).len2D() > 6) continue;
+				still++;
+			}
+			printf("KOR %d all=%d el=%d\n", step, still, all);
+			step++;
+		}
+	}
 	int a = aliveCount(0), b = aliveCount(1);
 	bool people = false, watching = false; // do not keep the fallen waiting for the bots too long
 	for (auto& p : pl)
