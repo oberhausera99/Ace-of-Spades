@@ -19,7 +19,7 @@ struct Config {
 	int port = 32887, perTeam = 8, difficulty = 2, captureLimit = 5, respawn = 8, theme = -1;
 	bool lan = false, launch = true, chatter = true;
 	unsigned seed = 0;
-	std::string mapFile, gameExe = "ZeroSpades.exe";
+	std::string mapFile, gameExe = "auto";
 };
 
 struct BotBrain {
@@ -66,7 +66,7 @@ struct Player {
 	uint32_t blockColor = 0x707070;
 	float nextShot = 0, reloadEnd = 0, respawnAt = 0, lastRestock = -100, lastShotTime = -100, lastHurt = -100;
 	bool reloading = false;
-	int pendingTeam = -1, pendingWeapon = -1;
+	bool modern = false;           // OpenSpades family; false for the original Voxlap client
 	BotBrain ai;
 
 	bool crouching() const { return input & IN_CROUCH; }

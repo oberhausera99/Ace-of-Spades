@@ -1,15 +1,19 @@
 # Ace of Spades botokkal
 
-Offline botszerver a klasszikus Ace of Spades 0.75-höz. A ZeroSpades (vagy OpenSpades) kliens
-hozzá csatlakozik, a csapatokat pedig botok töltik fel.
+Offline botszerver a klasszikus Ace of Spades 0.75-höz. Az eredeti, 2012-es kliens
+(`client.exe`) csatlakozik hozzá, a csapatokat pedig botok töltik fel. ZeroSpadesszel és OpenSpadesszel is megy.
 
 ## Indítás (Windows)
 
 1. Csomagold ki az egész zipet egy mappába.
 2. Indítsd el a `JatekBotokkal.exe` fájlt. Ez elindítja a szervert és a játékot is.
-3. Válassz csapatot és fegyvert. A fekete ablakot hagyd nyitva; a játékkal együtt bezárul.
+3. Írd be a neved, Enter, majd válassz csapatot és fegyvert az 1-2-3 gombokkal.
+   A fekete ablakot hagyd nyitva; a játékkal együtt bezárul. Kilépés: Esc, majd Y.
 
-Név, felbontás és egyéb játékbeállítások: indítsd a sima `ZeroSpades.exe`-t.
+Felbontás, teljes képernyő (`windowed = 0`), egérérzékenység: `config.ini`. Gombok: `controls.ini`.
+
+Meglévő telepítéshez elég a `JatekBotokkal.exe`-t és a `botok.ini`-t a `client.exe` mellé másolni.
+Maga a játék nincs ebben a tárolóban; az eredeti 0.75-öst a buildandshoot.com listázza.
 
 ## Beállítások
 
@@ -30,7 +34,8 @@ Windowsra, Linuxról (`mingw-w64`, `libz-mingw-w64-dev`): add hozzá a
 `-DCMAKE_TOOLCHAIN_FILE=cmake-mingw.cmake` kapcsolót.
 
 Teszt: `JatekBotokkal --szimulacio=900` gyorsított, csak botos meccset játszik le;
-a `client_test` egy futó szerverhez csatlakozva ellenőrzi a játékmenetet.
+a `client_test` egy futó szerverhez csatlakozva ellenőrzi a játékmenetet
+(`KLASSZIKUS=1` környezeti változóval az eredeti kliens viselkedését utánozza).
 
 ## Licenc
 

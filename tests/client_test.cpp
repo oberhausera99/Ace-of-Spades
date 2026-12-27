@@ -22,6 +22,7 @@ static V3 rv(const uint8_t* p) { return {rf(p), rf(p + 4), rf(p + 8)}; }
 static void send(std::vector<uint8_t> d) { enet_peer_send(peer, 0, enet_packet_create(d.data(), d.size(), 1)); }
 static void f(std::vector<uint8_t>& d, float v) { uint8_t b[4]; memcpy(b, &v, 4); d.insert(d.end(), b, b + 4); }
 static void i(std::vector<uint8_t>& d, int v) { for (int k = 0; k < 4; k++) d.push_back(v >> (8 * k)); }
+static bool classic = getenv("KLASSZIKUS") != nullptr; // act like the original client: no handshake
 static bool wait(float sec, std::function<bool()> done = [] { return false; }) {
 	auto t0 = std::chrono::steady_clock::now();
 	while (!gone && std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count() < sec) {
@@ -37,6 +38,7 @@ static bool wait(float sec, std::function<bool()> done = [] { return false; }) {
 			if (t == 18) mapData.clear();
 			if (t == 19) mapData.insert(mapData.end(), d + 1, d + n);
 			if (t == 15) me = d[1];
+			if (t == 31 && !classic) enet_peer_send(peer, 0, enet_packet_create("\x20\x2a\0\0\0", 5, ENET_PACKET_FLAG_RELIABLE));
 			if (t == 2) for (int k = 0; k < 32; k++) pos[k] = rv(d + 1 + 24 * k);
 			if (t == 9) team[d[1]] = d[2], alive[d[1]] = true;
 			if (t == 12) { team[d[1]] = d[3], alive[d[1]] = true; pos[d[1]] = rv(d + 4); if (d[1] == me) hp = 100; }
@@ -118,7 +120,7 @@ int main(int argc, char** argv) {
 		z[0] = rndi(0, 40);
 		if (z[0] == 9) z[0] = 3;
 		if (z[0] == 17 && z.size() > 3) z[3] = 'x';
-		send(z);
+		if (z[0] != 32 || !classic) send(z);
 		if (k % 100 == 0) wait(.02f);
 	}
 	wait(1);
@@ -128,6 +130,11 @@ int main(int argc, char** argv) {
 	send({17, m, 0, '/', 'p', 'a', 'l', 'y', 'a', 0});
 	count[15] = 0;
 	check("uj palya betoltodik", wait(12, [] { return count[15] > 0; }));
+	if (classic) {
+		alive[me] = false;
+		check("uj palyan megvarja a csapatvalasztast", !wait(1.5f, [] { return alive[me]; }));
+		send(join);
+	}
 	check("uj palyan is megszuletek", wait(5, [] { return alive[me]; }));
 	}
 	printf("      csapatom a hibas csomagok utan: %d\n", team[me]);

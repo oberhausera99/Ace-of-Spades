@@ -93,19 +93,30 @@ int main(int argc, char** argv) {
 		game->shutdown();
 		return 0;
 	}
-	printf("%d botos csapatok, nehézség: %d. Cím: aos://127.0.0.1:%d\n", cfg.perTeam, cfg.difficulty, cfg.port);
+	printf("%d botos csapatok, nehézség: %d. Cím: aos://16777343:%d\n", cfg.perTeam, cfg.difficulty, cfg.port);
 #ifdef _WIN32
 	HANDLE proc = nullptr;
 	if (cfg.launch) {
-		std::string cmd = "\"" + cfg.gameExe + "\" aos://127.0.0.1:" + std::to_string(cfg.port);
+		std::string exe = cfg.gameExe;
+		auto exists = [](const std::string& f) { return GetFileAttributesA(f.c_str()) != INVALID_FILE_ATTRIBUTES; };
+		if (exe.empty() || exe == "auto") {
+			exe = "client.exe";
+			for (const char* c : {"ZeroSpades.exe", "C:\\Ace of Spades\\ZeroSpades.exe", "C:\\Ace of Spades\\client.exe", "client.exe"})
+				if (exists(c)) exe = c; // the last match wins: the original client next to us comes first
+		}
+		// The original client only understands the address as a number, after a dash.
+		size_t sl = exe.find_last_of("\\/");
+		std::string folder = sl == std::string::npos ? "" : exe.substr(0, sl), base = exe.substr(sl == std::string::npos ? 0 : sl + 1);
+		for (char& c : base) c = (char)tolower((unsigned char)c);
+		std::string cmd = "\"" + exe + "\" " + (base == "client.exe" ? "-" : "") + "aos://16777343:" + std::to_string(cfg.port);
 		STARTUPINFOA si{};
 		si.cb = sizeof si;
 		PROCESS_INFORMATION pi{};
-		if (CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+		if (CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, folder.empty() ? nullptr : folder.c_str(), &si, &pi)) {
 			proc = pi.hProcess;
 			CloseHandle(pi.hThread);
 			printf("A játék indul... Ezt az ablakot hagyd nyitva, a játékkal együtt magától bezárul.\n");
-		} else printf("Nem találom: %s. Másold ezt a programot a ZeroSpades.exe mellé!\nAddig is fut a szerver, kézzel is csatlakozhatsz.\n", cfg.gameExe.c_str());
+		} else printf("Nem találom a játékot (%s). Másold ezt a programot a client.exe mellé!\nAddig is fut a szerver, kézzel is csatlakozhatsz.\n", exe.c_str());
 	}
 #endif
 	using clk = std::chrono::steady_clock;

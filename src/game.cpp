@@ -9,11 +9,24 @@ const WeaponInfo WEAPONS[3] = {
   {1.0f, 0.5f, 0.024f, 6, 48, 8, {27, 37, 16, 16}, 34, true},
 };
 static const uint32_t TEAM_COLOR[2] = {0x2F5FE0, 0x2FAF3F};
-static const char* TEAM_NAME[2] = {"K\x82k", "Z\x94ld"} /* code page 437 */;
 static const char* LEVEL[5] = {"", "könnyű", "normál", "nehéz", "brutális"};
 static const char* BOT_NAMES[] = {"Digger", "Sapka", "Lapat", "OldTimer", "Bunker", "Fozelek", "Sniper_Pista",
   "Moha", "BlockBela", "Pajti", "xX_Asos_Xx", "Tekla", "Kavics", "Paprika", "Vakond", "Rozsda", "Godor", "Csakany",
   "Turbo", "Hangya", "Zsombi", "Mokus", "Kifli", "Retek", "Bodza", "Szoszke", "Panda", "Gombocz", "Lekvar"};
+
+// UTF-8 to code page 437, which the original client reads; letters missing from it get a close relative.
+static std::string cp437(const std::string& s) {
+	static const char* T[][2] = {{"á", "\xA0"}, {"é", "\x82"}, {"í", "\xA1"}, {"ó", "\xA2"}, {"ö", "\x94"}, {"ő", "\x94"}, {"ú", "\xA3"},
+	  {"ü", "\x81"}, {"ű", "\x81"}, {"Á", "A"}, {"É", "\x90"}, {"Í", "I"}, {"Ó", "O"}, {"Ö", "\x99"}, {"Ő", "\x99"}, {"Ú", "U"}, {"Ü", "\x9A"}, {"Ű", "\x9A"}};
+	std::string r;
+	for (size_t i = 0; i < s.size(); i++) {
+		if ((unsigned char)s[i] < 128) { r += s[i]; continue; }
+		for (auto& t : T)
+			if (s.compare(i, 2, t[0]) == 0) { r += t[1]; break; }
+		while (i + 1 < s.size() && ((unsigned char)s[i + 1] & 0xC0) == 0x80) i++;
+	}
+	return r;
+}
 
 // ---------------------------------------------------------------- networking
 void Game::sendTo(ENetPeer* p, const Packet& k, bool rel) {
@@ -28,11 +41,13 @@ void Game::broadcast(const Packet& k, int except, bool rel) {
 }
 void Game::system(const std::string& msg, ENetPeer* only) {
 	bool ascii = std::all_of(msg.begin(), msg.end(), [](char c) { return (unsigned char)c < 128; });
-	Packet k(17);
-	k.b(0).b(2);
-	if (!ascii) k.b(0xFF); // UTF-8 marker understood by OpenSpades/ZeroSpades
-	k.s(msg);
-	only ? sendTo(only, k) : broadcast(k);
+	Packet modern(17), classic(17);
+	modern.b(0).b(2);
+	if (!ascii) modern.b(0xFF); // UTF-8 marker understood by OpenSpades/ZeroSpades
+	modern.s(msg);
+	classic.b(0).b(2).s(cp437(msg));
+	for (auto& p : pl)
+		if (p.used && p.peer && (!only || p.peer == only)) sendTo(p.peer, p.modern ? modern : classic);
 }
 void Game::botChat(Player& p, const char* msg) {
 	if (cfg.chatter) broadcast(Packet(17).b(p.id).b(0).s(msg));
@@ -87,7 +102,10 @@ void Game::newMap() {
 	nades.clear();
 	roundEnd = nextNav = 0;
 	for (int t = 0; t < 2; t++) teamScore[t] = 0, carrier[t] = -1;
-	for (auto& p : pl) p.score = 0, p.alive = false;
+	for (auto& p : pl) {
+		p.score = 0, p.alive = false;
+		if (p.peer && !p.modern) p.joined = false, p.team = 255; // the original client asks for the team again
+	}
 	printf("Pálya: %s (%u)\n", map.name.c_str(), mapSerial);
 	balanceBots();
 	for (auto& p : pl)
@@ -147,8 +165,12 @@ void Game::sendMap(Player& p, bool fresh) {
 		k.d.insert(k.d.end(), z.begin() + o, z.begin() + std::min<size_t>(o + 8192, n));
 		sendTo(p.peer, k);
 	}
+	// The original client needs the players before the state data, the dead ones marked after it.
+	for (auto& o : pl)
+		if (o.used && o.joined && o.id != p.id)
+			sendTo(p.peer, Packet(9).b(o.id).b(o.team).b(o.weapon).b(o.tool).i(o.score).c(o.blockColor).s(o.name));
 	Packet s(15);
-	s.b(p.id).c(map.fog).c(TEAM_COLOR[0]).c(TEAM_COLOR[1]).fixed(TEAM_NAME[0], 10).fixed(TEAM_NAME[1], 10);
+	s.b(p.id).c(map.fog).c(TEAM_COLOR[0]).c(TEAM_COLOR[1]).fixed("Blue", 10).fixed("Green", 10);
 	s.b(0).b(teamScore[0]).b(teamScore[1]).b(cfg.captureLimit);
 	s.b((carrier[1] >= 0 ? 1 : 0) | (carrier[0] >= 0 ? 2 : 0)); // bit0: team 0 holds team 1's intel
 	for (int t = 0; t < 2; t++) {
@@ -161,7 +183,6 @@ void Game::sendMap(Player& p, bool fresh) {
 	sendTo(p.peer, s);
 	for (auto& o : pl) {
 		if (!o.used || !o.joined || o.id == p.id) continue;
-		sendTo(p.peer, Packet(9).b(o.id).b(o.team).b(o.weapon).b(o.tool).i(o.score).c(o.blockColor).s(o.name));
 		if (fresh) continue; // everybody respawns right after this
 		if (!o.alive && o.team < 2) sendTo(p.peer, Packet(16).b(o.id).b(o.id).b(KILL_CLASS).b(cfg.respawn));
 		else if (o.input) sendTo(p.peer, Packet(3).b(o.id).b(o.input));
@@ -190,6 +211,8 @@ void Game::service(int ms) {
 			e.peer->data = &p;
 			enet_peer_timeout(e.peer, 0, 10000, 30000);
 			sendMap(p);
+			// OpenSpades/ZeroSpades answer this, the original client ignores it, but only after the map.
+			sendTo(p.peer, Packet(31).i(42));
 		} else if (e.type == ENET_EVENT_TYPE_RECEIVE) {
 			Player* p = (Player*)e.peer->data;
 			if (p && p->used && p->peer == e.peer) onPacket(*p, e.packet->data, e.packet->dataLength);
@@ -321,6 +344,9 @@ void Game::onPacket(Player& p, const uint8_t* d, size_t n) {
 			for (auto& o : pl)
 				if (o.used && o.peer && (type != 1 || o.team == p.team)) sendTo(o.peer, k);
 		} break;
+		case 32: // handshake answered: a modern client
+			p.modern = true;
+			break;
 		case 28:
 			// If a shot got lost on our side, the client still waits for an answer.
 			if (p.clip >= WEAPONS[p.weapon].clip) p.clip = WEAPONS[p.weapon].clip - 1;
