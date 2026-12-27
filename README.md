@@ -12,10 +12,17 @@ Offline botszerver a klasszikus Ace of Spades 0.75-höz. Az eredeti, 2012-es kli
 
 A lista tetején szűrhetsz módra, és állíthatod a botok erejét meg a csapatlétszámot.
 
-Felbontás, teljes képernyő (`windowed = 0`), egérérzékenység: `config.ini`. Gombok: `controls.ini`.
+Teljes képernyő: a szerverlista tetején kapcsolható. Felbontás, egérérzékenység: `config.ini`. Gombok: `controls.ini`.
 
 Meglévő telepítéshez elég a `JatekBotokkal.exe`-t és a `botok.ini`-t a `client.exe` mellé másolni.
 Maga a játék nincs ebben a tárolóban; az eredeti 0.75-öst a buildandshoot.com listázza.
+
+## Frissítés
+
+Induláskor a program összeveti magát a tároló `frissites/lista.txt` fájljával, és csak a megváltozott fájlokat tölti le
+(ellenőrző összeggel), majd újraindul. A `botok.ini` és a `config.ini` megmarad. Internet nélkül is elindul.
+Kikapcsolás: `frissites = nem` a `botok.ini`-ben. Új változat kiadása: `VERSION` növelése, fordítás,
+`./kiadas.sh <JatekBotokkal.exe>`, commit, push.
 
 ## Játékmódok
 
@@ -39,7 +46,7 @@ Játék közben a chatbe (T) írva:
 | Parancs | Hatás |
 |---|---|
 | `/szint 1-4` | könnyű, normál, nehéz, brutális |
-| `/botok 1-12` | játékosok száma csapatonként |
+| `/botok 1-16` | játékosok száma csapatonként |
 | `/palya` | következő pálya |
 | `/palya név` | a megadott nevű pálya, ugyanabból a módból |
 | `/kill` | újraéledés |

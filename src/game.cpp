@@ -13,7 +13,8 @@ static const uint32_t TEAM_COLOR[2] = {0x2F5FE0, 0x2FAF3F};
 static const char* LEVEL[5] = {"", "könnyű", "normál", "nehéz", "brutális"};
 static const char* BOT_NAMES[] = {"Digger", "Sapka", "Lapat", "OldTimer", "Bunker", "Fozelek", "Sniper_Pista",
   "Moha", "BlockBela", "Pajti", "xX_Asos_Xx", "Tekla", "Kavics", "Paprika", "Vakond", "Rozsda", "Godor", "Csakany",
-  "Turbo", "Hangya", "Zsombi", "Mokus", "Kifli", "Retek", "Bodza", "Szoszke", "Panda", "Gombocz", "Lekvar"};
+  "Turbo", "Hangya", "Zsombi", "Mokus", "Kifli", "Retek", "Bodza", "Szoszke", "Panda", "Gombocz", "Lekvar",
+  "Csoki", "Tarkony", "Pogacsa", "Hernyo", "Vodor", "Tunder", "Morzsa", "Bogancs", "Pixel", "Borz", "Csiga", "Doktor_Aso"};
 
 // UTF-8 to code page 437, which the original client reads; letters missing from it get a close relative.
 static std::string cp437(const std::string& s) {
@@ -217,6 +218,14 @@ void Game::service(int ms) {
 			int id = -1;
 			for (int i = 0; i < MAXP && id < 0; i++)
 				if (!pl[i].used) id = i;
+			if (id < 0) { // full: the weakest bot of the bigger team makes room
+				int n[2] = {0, 0};
+				for (auto& o : pl)
+					if (o.active()) n[o.team]++;
+				Player* w = nullptr;
+				for (int k = 0; k < 2 && !w; k++) w = weakestBot((n[1] > n[0]) ^ k);
+				if (w) id = w->id, removePlayer(*w);
+			}
 			if (id < 0) {
 				enet_peer_disconnect(e.peer, 4);
 				continue;
@@ -409,18 +418,18 @@ void Game::command(Player& p, std::string line) {
 			system(std::string("Nehézség: ") + LEVEL[n]);
 		} else system("Használat: /szint 1-4 (1 könnyű, 2 normál, 3 nehéz, 4 brutális)", p.peer);
 	} else if (cmd == "botok" || cmd == "bots") {
-		if (n >= 1 && n <= 12) {
+		if (n >= 1 && n <= MAXP / 2) {
 			cfg.perTeam = n;
 			balanceBots();
 			system("Csapatonként " + std::to_string(n) + " játékos.");
-		} else system("Használat: /botok 1-12 (játékos csapatonként)", p.peer);
+		} else system("Használat: /botok 1-16 (játékos csapatonként)", p.peer);
 	} else if (cmd == "palya" || cmd == "map") {
 		if (!arg.empty()) nextMapNamed(arg);
 		if (!roundEnd) system("Új pálya 3 másodperc múlva..."), roundEnd = now + 3;
 	} else if (cmd == "kill" || cmd == "halal") {
 		if (p.alive) dropFlag(p), kill(p, p.id, KILL_FALL);
 	} else {
-		system("/szint 1-4: a botok nehézsége   /botok 1-12: csapatlétszám", p.peer);
+		system("/szint 1-4: a botok nehézsége   /botok 1-16: csapatlétszám", p.peer);
 		system("/palya: következő pálya   /palya név: egy bizonyos pálya   /kill: újraéledés", p.peer);
 	}
 }
@@ -495,25 +504,37 @@ void Game::removePlayer(Player& p) {
 	p.used = p.alive = p.joined = false;
 	p.team = 255;
 }
+Player* Game::weakestBot(int team) {
+	Player* w = nullptr;
+	for (auto& p : pl)
+		if (p.active() && p.bot && p.team == team && (!w || (w->alive && !p.alive) || (w->alive == p.alive && p.score < w->score))) w = &p;
+	return w;
+}
 void Game::balanceBots() {
-	for (int t = 0; t < 2; t++) {
-		int n = 0;
-		for (auto& p : pl) n += p.active() && p.team == t;
-		for (; n < cfg.perTeam; n++) {
-			int free = 0;
-			for (auto& p : pl) free += !p.used;
-			if (free <= 4) break; // keep slots for people
-			int id = addBot(t);
-			if (id < 0) break;
-			spawn(pl[id]);
+	int n[2] = {0, 0}, free = -1; // one slot is kept for the player who is about to arrive
+	for (auto& p : pl) {
+		if (p.active()) n[p.team]++;
+		free += !p.used;
+	}
+	for (auto& p : pl)
+		if (p.used && !p.bot) {
+			free++; // already here
+			break;
 		}
-		for (; n > cfg.perTeam; n--) {
-			Player* w = nullptr;
-			for (auto& p : pl)
-				if (p.active() && p.bot && p.team == t && (!w || (w->alive && !p.alive) || (w->alive == p.alive && p.score < w->score))) w = &p;
+	for (int t = 0; t < 2; t++) // first make room, then fill up
+		for (; n[t] > cfg.perTeam; n[t]--, free++) {
+			Player* w = weakestBot(t);
 			if (!w) break;
 			removePlayer(*w);
 		}
+	for (; free > 0; free--) {
+		int t = n[1] < n[0];
+		if (n[t] >= cfg.perTeam) break;
+		int id = addBot(t);
+		if (id < 0) break;
+		n[t]++;
+		if (arena && phase == FIGHT) spawnDead(pl[id]);
+		else spawn(pl[id]);
 	}
 }
 

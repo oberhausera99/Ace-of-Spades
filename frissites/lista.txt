@@ -1,0 +1,2 @@
+41e01a1d6e70c67217c74a4c6f02c04afa9d2b4e138e1c51c4b532545a25cc33 JatekBotokkal.exe JatekBotokkal.exe
+70f0ead42b688ac3a6007de014014124e0144a94e8c9801c16e93cd76b426712 OLVASSEL-botok.txt OLVASSEL-botok.txt

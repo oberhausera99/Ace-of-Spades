@@ -1,4 +1,5 @@
 #include "serverlist.h"
+#include "update.h"
 #include <chrono>
 #include <csignal>
 #include <fstream>
@@ -17,13 +18,14 @@ static void setOption(Config& c, const std::string& k, const std::string& v) {
 	int n = atoi(v.c_str());
 	bool yes = v == "igen" || v == "yes" || v == "1" || v == "true";
 	if (k == "nehezseg") c.difficulty = std::min(std::max(n, 1), 4);
-	else if (k == "csapatletszam") c.perTeam = std::min(std::max(n, 1), 12);
+	else if (k == "csapatletszam") c.perTeam = std::min(std::max(n, 1), 16);
 	else if (k == "pontlimit") c.captureLimit = std::min(std::max(n, 1), 100);
 	else if (k == "ujraeledes") c.respawn = std::min(std::max(n, 1), 60);
 	else if (k == "taj") c.theme = v == "zold" ? 0 : v == "sivatag" ? 1 : v == "tel" ? 2 : -1;
 	else if (k == "palya") { if (!v.empty()) c.rotation = {v}; }
 	else if (k == "seed") c.seed = (unsigned)strtoul(v.c_str(), nullptr, 10);
 	else if (k == "port") c.port = n;
+	else if (k == "teljeskepernyo") c.fullscreen = yes;
 	else if (k == "halozat") c.lan = yes;
 	else if (k == "csevej") c.chatter = yes;
 	else if (k == "jatek") c.gameExe = v;
@@ -37,7 +39,27 @@ static void complain(const std::string& msg) {
 	MultiByteToWideChar(CP_UTF8, 0, msg.c_str(), -1, w, 1023);
 	MessageBoxW(nullptr, w, L"Ace of Spades botokkal", MB_ICONWARNING | MB_SETFOREGROUND);
 }
-static HANDLE launchClient(const Config& cfg) {
+// Stretches the window of the original client over its whole monitor, without a frame.
+static BOOL CALLBACK coverScreen(HWND w, LPARAM pid) {
+	DWORD owner = 0;
+	GetWindowThreadProcessId(w, &owner);
+	LONG style = GetWindowLongW(w, GWL_STYLE);
+	MONITORINFO mi{};
+	mi.cbSize = sizeof mi;
+	RECT r;
+	if (owner != (DWORD)pid || !IsWindowVisible(w) || IsIconic(w) || !(style & (WS_CAPTION | WS_POPUP)) || GetWindow(w, GW_OWNER)) return TRUE;
+	wchar_t title[64] = {0};
+	GetWindowTextW(w, title, 63);
+	if (wcscmp(title, L"Ace of Spades") || !GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mi) || !GetWindowRect(w, &r)) return TRUE;
+	bool framed = (style & WS_CAPTION) == WS_CAPTION;
+	if (!framed && EqualRect(&r, &mi.rcMonitor)) return TRUE;
+	if (IsZoomed(w)) ShowWindowAsync(w, SW_RESTORE);
+	if (framed) SetWindowLongW(w, GWL_STYLE, (style & ~(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE)) | WS_POPUP);
+	SetWindowPos(w, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+	             SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS | SWP_NOOWNERZORDER);
+	return TRUE;
+}
+static HANDLE launchClient(const Config& cfg, bool& original) {
 	std::string exe = cfg.gameExe;
 	auto exists = [](const std::string& f) { return GetFileAttributesA(f.c_str()) != INVALID_FILE_ATTRIBUTES; };
 	if (exe.empty() || exe == "auto") {
@@ -49,7 +71,10 @@ static HANDLE launchClient(const Config& cfg) {
 	size_t sl = exe.find_last_of("\\/");
 	std::string folder = sl == std::string::npos ? "" : exe.substr(0, sl), base = exe.substr(sl == std::string::npos ? 0 : sl + 1);
 	for (char& c : base) c = (char)tolower((unsigned char)c);
-	std::string cmd = "\"" + exe + "\" " + (base == "client.exe" ? "-" : "") + "aos://16777343:" + std::to_string(cfg.port);
+	original = base == "client.exe";
+	std::string ini = (folder.empty() ? "" : folder + "\\") + "config.ini";
+	if (original && cfg.fullscreen && exists(ini)) saveOption("windowed", "1", ini.c_str()); // we take care of the size
+	std::string cmd = "\"" + exe + "\" " + (original ? "-" : "") + "aos://16777343:" + std::to_string(cfg.port);
 	STARTUPINFOA si{};
 	si.cb = sizeof si;
 	PROCESS_INFORMATION pi{};
@@ -106,7 +131,9 @@ static bool play(Config cfg, float simulation) {
 	printf("%d botos csapatok, nehézség: %d. Cím: aos://16777343:%d\n", cfg.perTeam, cfg.difficulty, cfg.port);
 #ifdef _WIN32
 	HANDLE proc = nullptr;
-	if (cfg.launch && !(proc = launchClient(cfg))) {
+	bool original = false;
+	int frames = 0;
+	if (cfg.launch && !(proc = launchClient(cfg, original))) {
 		game->shutdown();
 		return false;
 	}
@@ -121,6 +148,7 @@ static bool play(Config cfg, float simulation) {
 		while (next <= t) game->tick(1 / 60.f), next += step;
 #ifdef _WIN32
 		if (proc && WaitForSingleObject(proc, 0) == WAIT_OBJECT_0) break;
+		if (original && cfg.fullscreen && ++frames % 100 == 0) EnumWindows(coverScreen, (LPARAM)GetProcessId(proc));
 #endif
 	}
 #ifdef _WIN32
@@ -139,13 +167,18 @@ int main(int argc, char** argv) {
 	timeBeginPeriod(1);
 #endif
 	Config cfg;
+	std::string source = UPDATE_SOURCE;
+	[[maybe_unused]] bool update = true, updated = false, oldSettings = true;
 	std::string direct; // name of a server to start without showing the list
 	std::ifstream ini("botok.ini");
 	for (std::string line; std::getline(ini, line);) {
 		line = trim(line);
 		size_t e = line.find('=');
 		if (line.empty() || line[0] == ';' || line[0] == '#' || e == std::string::npos) continue;
-		setOption(cfg, trim(line.substr(0, e)), trim(line.substr(e + 1)));
+		std::string k = trim(line.substr(0, e)), v = trim(line.substr(e + 1));
+		if (k == "teljeskepernyo") oldSettings = false;
+		if (k == "frissites") update = v != "nem";
+		else setOption(cfg, k, v);
 	}
 	ini.close();
 	float simulation = 0;
@@ -153,6 +186,8 @@ int main(int argc, char** argv) {
 		std::string s = argv[i];
 		size_t e = s.find('=');
 		if (s.rfind("--szimulacio=", 0) == 0) simulation = (float)atof(s.c_str() + 13), cfg.launch = false;
+		else if (s.rfind("--frissitve", 0) == 0) updated = true;
+		else if (s.rfind("--frissitesforras=", 0) == 0) source = s.substr(18);
 		else if (s.rfind("--szerver=", 0) == 0) direct = s.substr(10);
 		else if (s.rfind("--", 0) == 0 && e != std::string::npos) setOption(cfg, s.substr(2, e - 2), s.substr(e + 1));
 	}
@@ -161,6 +196,14 @@ int main(int argc, char** argv) {
 		freopen("CONOUT$", "w", stdout);
 		SetConsoleOutputCP(CP_UTF8);
 		SetConsoleTitleA("Ace of Spades - botszerver");
+	}
+#endif
+#ifdef _WIN32
+	if (cfg.launch && update && !updated && updateFiles(source)) return 0;
+	if (cfg.launch && oldSettings) { // a botok.ini from before 16 a side
+		cfg.perTeam = 16;
+		saveOption("csapatletszam", "16");
+		saveOption("teljeskepernyo", "igen");
 	}
 #endif
 	setvbuf(stdout, nullptr, _IONBF, 0);

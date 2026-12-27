@@ -1,5 +1,6 @@
 // The server browser, in the spirit of the old buildandshoot.com list.
 #include "serverlist.h"
+#include "update.h"
 #include <fstream>
 
 std::vector<ServerEntry> makeServers(const std::string& mapDir) {
@@ -28,8 +29,8 @@ std::vector<ServerEntry> makeServers(const std::string& mapDir) {
 	return r;
 }
 
-void saveOption(const std::string& key, const std::string& value) {
-	std::ifstream in("botok.ini", std::ios::binary);
+void saveOption(const std::string& key, const std::string& value, const char* file) {
+	std::ifstream in(file, std::ios::binary);
 	std::string s((std::istreambuf_iterator<char>(in)), {}), out;
 	in.close();
 	bool done = false;
@@ -41,7 +42,7 @@ void saveOption(const std::string& key, const std::string& value) {
 		out += line;
 	}
 	if (!done) out += (out.empty() || out.back() == '\n' ? "" : "\r\n") + key + " = " + value + "\r\n";
-	std::ofstream("botok.ini", std::ios::binary) << out;
+	std::ofstream(file, std::ios::binary) << out;
 }
 
 #ifdef _WIN32
@@ -86,6 +87,7 @@ struct Browser {
 		if ((sel + 1) * ROW > scroll + viewHeight()) scroll = (sel + 1) * ROW - viewHeight();
 	}
 	RECT tab(int i) const { return box(LEFT + i * 112.f, 116, 104, 34); }
+	RECT fullBox() const { return box(396, 116, 160, 34); }
 	RECT stepper(int which, int dir) const { return box((which ? 954.f : 726.f) + (dir > 0 ? 42 : 0), 116, 34, 34); }
 
 	void fill(HDC dc, RECT r, COLORREF c) {
@@ -150,6 +152,11 @@ struct Browser {
 			fill(dc, r, i == filter ? RGB(62, 98, 150) : over(r) ? RGB(50, 56, 44) : RGB(16, 18, 12));
 			text(dc, fRow, RGB(235, 235, 235), r, tabs[i], DT_CENTER);
 		}
+		RECT f = fullBox();
+		fill(dc, f, over(f) ? RGB(50, 56, 44) : RGB(16, 18, 12));
+		fill(dc, box(404, 124, 18, 18), RGB(200, 200, 190));
+		fill(dc, box(406, 126, 14, 14), cfg.fullscreen ? RGB(82, 174, 82) : RGB(16, 18, 12));
+		text(dc, fSmall, RGB(235, 235, 235), box(430, 116, 124, 34), "Teljes képernyő");
 		auto step = [&](int which, const std::string& label, const std::string& value) {
 			float x = which ? 954.f : 726.f;
 			text(dc, fSmall, RGB(170, 170, 160), box(x - 142, 108, 136, 24), label, DT_RIGHT);
@@ -220,9 +227,10 @@ struct Browser {
 		mx = x, my = y;
 		for (int i = 0; i < 3; i++)
 			if (over(tab(i))) filter = i, scroll = sel = 0, apply();
+		if (over(fullBox())) cfg.fullscreen = !cfg.fullscreen, saveOption("teljeskepernyo", cfg.fullscreen ? "igen" : "nem");
 		for (int d : {-1, 1}) {
 			if (over(stepper(0, d))) cfg.difficulty = std::min(std::max(cfg.difficulty + d, 1), 4), saveOption("nehezseg", std::to_string(cfg.difficulty));
-			if (over(stepper(1, d))) cfg.perTeam = std::min(std::max(cfg.perTeam + d, 1), 12), saveOption("csapatletszam", std::to_string(cfg.perTeam));
+			if (over(stepper(1, d))) cfg.perTeam = std::min(std::max(cfg.perTeam + d, 1), 16), saveOption("csapatletszam", std::to_string(cfg.perTeam));
 		}
 		if (maxScroll() && over(box(RIGHT + 2, LIST_TOP, 18, (float)viewHeight()))) dragging = true, SetCapture(wnd), scrollTo(y);
 	}
@@ -308,7 +316,7 @@ int pickServer(const std::vector<ServerEntry>& servers, Config& cfg, int selecte
 	RECT r{0, 0, b.s(WIDTH), b.s(HEIGHT)};
 	AdjustWindowRect(&r, style, FALSE);
 	int w = r.right - r.left, h = r.bottom - r.top;
-	HWND wnd = CreateWindowW(L"AosSzerverlista", L"Ace of Spades - szerverlista", style, area.left + (area.right - area.left - w) / 2,
+	HWND wnd = CreateWindowW(L"AosSzerverlista", (L"Ace of Spades - szerverlista (" + std::to_wstring(VERSION) + L". v\u00e1ltozat)").c_str(), style, area.left + (area.right - area.left - w) / 2,
 	                         area.top + std::max(0L, (area.bottom - area.top - h) / 2), w, h, nullptr, nullptr, inst, nullptr);
 	b.wnd = wnd;
 	SetWindowLongPtrW(wnd, GWLP_USERDATA, (LONG_PTR)&b);

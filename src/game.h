@@ -17,8 +17,8 @@ struct WeaponInfo {
 extern const WeaponInfo WEAPONS[3];
 
 struct Config {
-	int port = 32887, perTeam = 8, difficulty = 2, captureLimit = 5, respawn = 8, theme = -1;
-	bool lan = false, launch = true, chatter = true;
+	int port = 32887, perTeam = 16, difficulty = 2, captureLimit = 5, respawn = 8, theme = -1;
+	bool lan = false, launch = true, fullscreen = true, chatter = true;
 	unsigned seed = 0;
 	std::vector<std::string> rotation; // .vxl files played one after the other; empty: generated maps
 	std::string gameExe = "auto";
@@ -181,6 +181,7 @@ private:
 	void spawn(Player& p);
 	void spawnDead(Player& p);
 	void balanceBots();
+	Player* weakestBot(int team);
 	int addBot(int team);
 	void removePlayer(Player& p);
 	void kill(Player& v, int by, int type);
