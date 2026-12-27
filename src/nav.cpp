@@ -30,10 +30,10 @@ int NavData::nodeAt(int x, int y, int level, int tol) const {
 }
 bool NavData::canStep(int x, int y, int L, int dx, int dy, int L2) const {
 	int up = L - L2;
-	if (up > 2 || up < -5) return false;
+	if (up > 2 || up < -MAX_DROP) return false;
 	int hi = std::min(L, L2);
 	if (up > 0 && !clearBetween(x, y, hi - 3, hi - 1)) return false;
-	if (up < 0 && !clearBetween(x + dx, y + dy, hi - 3, hi - 1)) return false;
+	if (up < 0 && !clearBetween(x + dx, y + dy, hi - 3, L2 - 1)) return false;
 	if (dx && dy) // no cutting through corners
 		return clearBetween(x + dx, y, hi - 3, hi - 1) && clearBetween(x, y + dy, hi - 3, hi - 1);
 	return true;
@@ -72,8 +72,11 @@ static float laneNoise(uint32_t seed, int x, int y) { // smooth 0..1
 	float fx = (x & 31) / 32.f, fy = (y & 31) / 32.f;
 	return (h(ix, iy) * (1 - fx) + h(ix + 1, iy) * fx) * (1 - fy) + (h(ix, iy + 1) * (1 - fx) + h(ix + 1, iy + 1) * fx) * fy;
 }
-void NavData::solve(int goal, int lane, V3 t, uint32_t seed) {
-	auto& d = dist[goal][lane];
+void NavData::solve(int target, const NavInput& in) {
+	const V3 t = in.targets[target];
+	const int lane = target % LANES;
+	const uint32_t seed = in.seed + target / LANES * 31;
+	auto& d = dist[target];
 	d.assign(start.back(), FAR_);
 	struct Q { int x, y, L; };
 	constexpr int B = 128; // larger than any edge cost
@@ -96,16 +99,16 @@ void NavData::solve(int goal, int lane, V3 t, uint32_t seed) {
 			pending--;
 			if (d[nodeAt(q.x, q.y, q.L)] != cur || cur > 65000) continue;
 			int extra = (int)(10 * laneNoise(seed + lane * 977, q.x, q.y));
-			if (q.x > 150 && q.x < 362) extra += std::abs(q.y - (106 + 150 * lane)) / 12; // north, middle and south routes
+			if (in.lanes && q.x > 150 && q.x < 362) extra += std::abs(q.y - (106 + 150 * lane)) / 12; // north, middle and south routes
 			if (q.L != 64 && !clearBetween(q.x, q.y, q.L - 4, q.L - 4)) extra += 25; // low ceiling, easy to bump into
 			for (int k = 0; k < 8; k++) {
 				int x = q.x + DX[k], y = q.y + DY[k];
-				if (!Map::inXY(x, y)) continue;
+				if (!Map::inXY(x, y) || x <= in.left || x >= in.right || y <= in.top || y >= in.bottom) continue;
 				uint64_t s = stand[y * Map::N + x];
 				int idx = start[y * Map::N + x];
 				for (; s; s &= s - 1, idx++) { // predecessor (x,y,L) walking onto q
 					int L = levelOf(__builtin_ctzll(s));
-					if (L - q.L > 2 || q.L - L > 5 || !canStep(x, y, L, -DX[k], -DY[k], q.L)) continue;
+					if ((in.dry && L == 64) || L - q.L > 2 || q.L - L > MAX_DROP || !canStep(x, y, L, -DX[k], -DY[k], q.L)) continue;
 					int nd = cur + stepCost(L - q.L, k >= 4, q.L == 64) + extra;
 					if (nd < d[idx]) {
 						d[idx] = nd;
@@ -118,12 +121,12 @@ void NavData::solve(int goal, int lane, V3 t, uint32_t seed) {
 		bk.clear();
 	}
 }
-uint16_t NavData::distance(int g, int lane, int x, int y, int L) const {
+uint16_t NavData::distance(int g, int x, int y, int L) const {
 	int n = nodeAt(x, y, L, 2);
-	return n < 0 || dist[g][lane].empty() ? (uint16_t)FAR_ : dist[g][lane][n];
+	return n < 0 || dist[g].empty() ? (uint16_t)FAR_ : dist[g][n];
 }
-int NavData::follow(int g, int lane, int x, int y, int level, Step* out, int maxSteps) const {
-	const auto& d = dist[g][lane];
+int NavData::follow(int g, int x, int y, int level, Step* out, int maxSteps) const {
+	const auto& d = dist[g];
 	int L = levelNear(x, y, level, 2), n = 0;
 	if (L < 0 || d.empty() || d[nodeAt(x, y, L)] == FAR_) return 0;
 	while (n < maxSteps) {
@@ -155,11 +158,9 @@ bool NavWorker::wantsInput() {
 	std::lock_guard<std::mutex> l(m);
 	return !hasInput;
 }
-void NavWorker::submit(const std::vector<uint64_t>& bits, const V3 g[4], uint32_t s) {
+void NavWorker::submit(NavInput in) {
 	std::lock_guard<std::mutex> l(m);
-	inBits = bits;
-	std::copy(g, g + 4, goals);
-	seed = s;
+	input = std::move(in);
 	hasInput = true;
 }
 void NavWorker::reset() {
@@ -173,26 +174,19 @@ std::shared_ptr<const NavData> NavWorker::get() {
 }
 void NavWorker::run() {
 	while (!quit) {
-		std::vector<uint64_t> bits;
-		V3 g[4];
-		uint32_t s = 0;
+		NavInput in;
 		{
 			std::lock_guard<std::mutex> l(m);
-			if (hasInput) {
-				bits = inBits;
-				std::copy(goals, goals + 4, g);
-				s = seed;
-			}
+			if (hasInput) in = input;
 		}
-		if (!bits.empty()) {
+		if (!in.bits.empty()) {
 			auto nd = std::make_shared<NavData>();
-			nd->build(bits);
-			for (int i = 0; i < 4 && !quit; i++)
-				for (int l = 0; l < NavData::LANES && !quit; l++) nd->solve(i, l, g[i], s + i * 31);
+			nd->build(in.bits);
+			for (int i = 0; i < NavData::TARGETS && !quit; i++) nd->solve(i, in);
 			std::lock_guard<std::mutex> l(m);
-			if (hasInput && seed == s) cur = nd; // dropped if the map changed meanwhile
+			if (hasInput && input.seed == in.seed) cur = nd; // dropped if the map changed meanwhile
 			hasInput = false;
 		}
-		std::this_thread::sleep_for(std::chrono::milliseconds(bits.empty() ? 20 : 250));
+		std::this_thread::sleep_for(std::chrono::milliseconds(in.bits.empty() ? 20 : 250));
 	}
 }

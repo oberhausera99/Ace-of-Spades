@@ -1,5 +1,6 @@
 #pragma once
 #include "map.h"
+#include "mapinfo.h"
 #include "nav.h"
 #include <enet/enet.h>
 
@@ -19,7 +20,8 @@ struct Config {
 	int port = 32887, perTeam = 8, difficulty = 2, captureLimit = 5, respawn = 8, theme = -1;
 	bool lan = false, launch = true, chatter = true;
 	unsigned seed = 0;
-	std::string mapFile, gameExe = "auto";
+	std::vector<std::string> rotation; // .vxl files played one after the other; empty: generated maps
+	std::string gameExe = "auto";
 };
 
 struct BotBrain {
@@ -52,6 +54,9 @@ struct BotBrain {
 	int alertId = -1;
 	float moveYaw = 0;
 	bool wantMove = false;
+	int spot = -1;                 // arena: target being visited
+	float spotUntil = 0, holdUntil = 0;
+	bool arrived = false;
 };
 
 struct Player {
@@ -66,6 +71,7 @@ struct Player {
 	uint32_t blockColor = 0x707070;
 	float nextShot = 0, reloadEnd = 0, respawnAt = 0, lastRestock = -100, lastShotTime = -100, lastHurt = -100;
 	bool reloading = false;
+	int nextWeapon = -1;           // arena: chosen for the next round
 	bool modern = false;           // OpenSpades family; false for the original Voxlap client
 	BotBrain ai;
 
@@ -109,7 +115,16 @@ public:
 	NavWorker nav;
 	std::shared_ptr<const NavData> navd;
 	bool verbose = false;
-	struct { int kills = 0, humanKills = 0, humanDeaths = 0, captures = 0, pickups = 0, shots = 0, hits = 0, walls = 0, nades = 0, stuck = 0, falls = 0, digs = 0; } stats;
+	// arena
+	enum Phase { PREP, FIGHT, OVER };
+	bool arena = false;
+	Phase phase = PREP;
+	float phaseEnd = 0, phaseStart = 0;
+	MapInfo info;
+	std::vector<V3> places;    // worth visiting, reachable from both spawns
+	struct { V3 pos; float at = -100; } sight[2]; // where team i last saw an enemy
+	int aliveCount(int team) const;
+	struct { int kills = 0, humanKills = 0, humanDeaths = 0, captures = 0, pickups = 0, shots = 0, hits = 0, walls = 0, nades = 0, stuck = 0, falls = 0, digs = 0, rounds = 0, ties = 0, env = 0; } stats;
 
 	bool start(const Config& c);
 	void tick(float dt); // fixed step
@@ -133,6 +148,23 @@ private:
 	ENetHost* host = nullptr;
 	float nextUpdate = 0, nextNav = 0, nextSecond = 0;
 	uint32_t mapSerial = 0;
+	size_t mapIndex = 0;
+	struct Gate { std::vector<I3> cells, support; std::vector<std::pair<I3, I3>> lines; uint32_t color; };
+	std::vector<Gate> gates;
+	bool gatesOpen = false;
+	int countdown = 0;
+	float nextHazard = 0, fogBack = 0;
+
+	void arenaLoad();              // arena.cpp
+	void arenaTick();
+	void prepareRound(float delay);
+	void openGates();
+	void endRound(int winner);
+	void hazards(Player& p);
+	V3 arenaSpawn(int team);
+	void arenaTargets(NavInput& in);
+	bool onlyHuman(const Player& p) const;
+	void nextMapNamed(const std::string& part);
 
 	void newMap();
 	void placeBases();
@@ -147,6 +179,7 @@ private:
 	void onJoin(Player& p, int team, int weapon, const std::string& name);
 	void onLeave(Player& p);
 	void spawn(Player& p);
+	void spawnDead(Player& p);
 	void balanceBots();
 	int addBot(int team);
 	void removePlayer(Player& p);

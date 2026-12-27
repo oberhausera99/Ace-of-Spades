@@ -59,6 +59,9 @@ bool corridor(const Game& g, const Player& p, float tx, float ty, int feet) {
 			for (int z = feet - 3; z <= feet - 2; z++)
 				if (g.map.solid(cx, cy, z)) return false;
 		}
+		bool floor = false; // nor over a gap
+		for (int z = feet - 1; z <= feet + 2 && !floor; z++) floor = z >= 63 || g.map.solid((int)std::floor(x), (int)std::floor(y), z);
+		if (!floor) return false;
 	}
 	return true;
 }
@@ -116,6 +119,7 @@ void scan(Game& g, Player& p, const Level& L) {
 		}
 		a.lastSeen = g.now;
 		a.lastPos = o.pos;
+		g.sight[p.team].at = g.now, g.sight[p.team].pos = V3(o.pos.x, o.pos.y, o.feet());
 	} else if (a.target >= 0 && g.now - a.lastSeen > 3.5f) a.target = -1;
 }
 
@@ -135,6 +139,31 @@ void planCover(Game& g, Player& p, V3 enemy) {
 	a.coverAt = g.now + .3f;
 	a.nextCover = g.now + rnd(9, 18);
 }
+
+// Arena: patrol between places, hold them for a while, or hunt.
+V3 pickSpot(Game& g, Player& p, int feet) {
+	BotBrain& a = p.ai;
+	int x = (int)std::floor(p.pos.x), y = (int)std::floor(p.pos.y), mine = g.aliveCount(p.team), theirs = g.aliveCount(1 - p.team);
+	auto dist = [&](int t) { return g.navd ? g.navd->distance(t, x, y, feet) : NavData::FAR_; };
+	if (a.spot >= 0) {
+		int d = dist(a.spot);
+		if (!a.arrived && d <= 25) {
+			a.arrived = true;
+			a.holdUntil = a.spotUntil = g.now + (a.spot < 2 ? 0 : rnd(1, 4) * (a.role == 1 ? 2.5f : 1) * (mine < theirs ? 1.6f : 1));
+		}
+		if (g.now > a.spotUntil || d == NavData::FAR_) a.spot = -1;
+	}
+	if (a.spot < 0) {
+		float t = g.now - g.phaseStart, hunt = .35f + (mine > theirs ? .2f : mine < theirs ? -.15f : 0) + (t > 60 ? .35f : 0) - (a.role == 1 ? .2f : 0);
+		a.spot = rnd() < (t < 8 ? .25f : hunt) ? p.team : rndi(2, NavData::TARGETS - 1);
+		for (int k = 0; k < 6 && dist(a.spot) == NavData::FAR_; k++) a.spot = rndi(0, 3) ? rndi(2, NavData::TARGETS - 1) : p.team;
+		if (dist(a.spot) == NavData::FAR_) a.spot = -1;
+		a.arrived = false;
+		a.holdUntil = 0;
+		a.spotUntil = g.now + (a.spot < 2 ? rnd(6, 14) : 40);
+	}
+	return a.spot < 0 ? p.pos : a.spot < 2 ? g.sight[p.team].pos : g.places.empty() ? p.pos : g.places[(a.spot - 2) % g.places.size()];
+}
 } // namespace
 
 void botSpawned(Game& g, Player& p) {
@@ -146,7 +175,7 @@ void botSpawned(Game& g, Player& p) {
 	fresh.progressPos = p.pos;
 	fresh.progressTime = g.now;
 	fresh.nextGrenade = g.now + rnd(4, 12);
-	fresh.runner = a.role == 0 && rnd() < .5f;
+	fresh.runner = !g.arena && a.role == 0 && rnd() < .5f;
 	fresh.nextCover = g.now + rnd(2, 6);
 	a = fresh;
 }
@@ -164,7 +193,7 @@ void botHurt(Game& g, Player& p, int by) {
 		a.reactAt = g.now + LEVELS[g.cfg.difficulty].react;
 	}
 	float dist = (o.pos - p.pos).len();
-	if (g.now > a.nextCover && !a.coverStage && dist > 22 && p.blocks >= 6 && !carries(g, p) && !p.airborne && !p.wade && rnd() < .45f) planCover(g, p, o.pos);
+	if (!g.arena && g.now > a.nextCover && !a.coverStage && dist > 22 && p.blocks >= 6 && !carries(g, p) && !p.airborne && !p.wade && rnd() < .45f) planCover(g, p, o.pos);
 	if (rnd() < .4f) a.strafeUntil = 0; // change direction at once
 }
 
@@ -177,6 +206,22 @@ void botThink(Game& g, Player& p, float dt) {
 		g.setInput(p, (int)(g.now * 2 + p.id) % 3 == 0 ? IN_JUMP : 0); // celebrate
 		return;
 	}
+	if (g.arena && g.phase != Game::FIGHT) { // waiting behind the gate, or the round has just ended
+		g.setWeaponInput(p, 0);
+		g.setTool(p, TOOL_WEAPON);
+		a.target = -1;
+		if (g.now > a.wanderUntil) {
+			a.wanderUntil = g.now + rnd(1, 4);
+			a.wanderYaw = rnd(-3.14f, 3.14f);
+			a.wantMove = rnd() < .4f;
+			if (rnd() < .15f) a.jumpUntil = g.now + .1f;
+		}
+		a.yaw = turnTo(a.yaw, a.wanderYaw, 200 * RAD * dt);
+		a.pitch *= .95f;
+		p.dir = fromAngles(a.yaw, a.pitch);
+		g.setInput(p, (a.wantMove && walkable(g, p, a.yaw, 2) ? IN_FWD : 0) | (g.now < a.jumpUntil ? IN_JUMP : 0));
+		return;
+	}
 	if (g.now >= a.nextScan) scan(g, p, L);
 	if (a.target >= 0 && (!g.pl[a.target].active() || !g.pl[a.target].alive || g.pl[a.target].team == p.team)) a.target = -1, a.coverStage = 0;
 
@@ -187,24 +232,27 @@ void botThink(Game& g, Player& p, float dt) {
 	int feet = (int)std::lround(p.feet()), px = (int)std::floor(p.pos.x), py = (int)std::floor(p.pos.y);
 
 	// ---- where to go
-	int goal;
+	int goal = 0, target;
 	V3 goalPos;
-	bool lowOnStuff = (p.stock + p.clip < W.clip) || (p.hp < 35 && !visible);
-	if (carrying || lowOnStuff) goal = 2 + p.team, goalPos = g.basePos[p.team];
+	bool lowOnStuff = !g.arena && ((p.stock + p.clip < W.clip) || (p.hp < 35 && !visible));
+	if (g.arena) goalPos = pickSpot(g, p, feet);
+	else if (carrying || lowOnStuff) goal = 2 + p.team, goalPos = g.basePos[p.team];
 	else if (a.role == 1 || (a.role == 2 && g.carrier[p.team] >= 0)) goal = p.team; // guard / chase our own intel
 	else goal = 1 - p.team;
-	if (goal < 2) goalPos = g.carrier[goal] >= 0 ? g.pl[g.carrier[goal]].pos : g.flagPos[goal];
+	if (!g.arena && goal < 2) goalPos = g.carrier[goal] >= 0 ? g.pl[g.carrier[goal]].pos : g.flagPos[goal];
 	float goalDist = (goalPos - p.pos).len2D();
 	// Friends of the carrier walk with him, defenders and escorts loiter near their post.
-	bool post = !carrying && !lowOnStuff && ((goal == p.team && g.carrier[p.team] < 0) || (goal == 1 - p.team && g.carrier[goal] >= 0));
+	bool post = !g.arena && !carrying && !lowOnStuff && ((goal == p.team && g.carrier[p.team] < 0) || (goal == 1 - p.team && g.carrier[goal] >= 0));
 
+	target = g.arena ? a.spot : goal * NavData::LANES + a.lane;
 	bool jump = false, climbing = false;
 	a.wantMove = true;
 	NavData::Step st[6];
-	int n = g.navd ? g.navd->follow(goal, a.lane, px, py, feet, st, 6) : 0;
+	int n = g.navd && target >= 0 ? g.navd->follow(target, px, py, feet, st, 6) : 0;
 	float radius = a.role == 1 ? 16.f : 9.f;
 	if (post && goalDist >= radius) a.wanderUntil = 0; // head inwards first when coming back
-	if (post && goalDist < radius) {
+	if (g.arena && (g.now < a.holdUntil || n == 0)) a.wantMove = false;
+	else if (post && goalDist < radius) {
 		if (g.now > a.wanderUntil) {
 			a.wanderUntil = g.now + rnd(1.5f, 5);
 			a.wantMove = true;
@@ -288,9 +336,11 @@ void botThink(Game& g, Player& p, float dt) {
 		a.progressTime = g.now;
 		a.stuck++;
 		g.stats.stuck++;
+		if (g.verbose && a.stuck == 3) printf("elakadt %d %d %d cel %d kov %d %d %d\n", px, py, feet, a.spot, n ? st[0].x : -1, n ? st[0].y : -1, n ? st[0].level : -1);
 		a.jumpUntil = g.now + .3f;
 		if (a.stuck % 2 == 0) a.sidestepUntil = g.now + .5f, a.sidestepDir = rnd() < .5f ? 1 : -1;
-		if (a.stuck >= 3) a.digUntil = g.now + 2.6f;
+		if (a.stuck >= 3 && !g.arena) a.digUntil = g.now + 2.6f;
+		if (a.stuck >= 3) a.spot = -1;
 	}
 	if (sprint) // sprinting players cannot step up
 		for (float r : {.8f, 1.7f}) {
@@ -302,7 +352,11 @@ void botThink(Game& g, Player& p, float dt) {
 
 	// ---- view
 	float wantYaw = a.moveYaw, wantPitch = climbing ? -.05f : .04f;
-	if (!a.wantMove) wantYaw = a.yaw + std::sin(g.now * .7f + p.id) * .5f; // look around
+	if (!a.wantMove && g.arena && g.now < a.holdUntil) { // watch where they may come from
+		V3 d = (g.now - g.sight[p.team].at < 15 ? g.sight[p.team].pos : g.info.spawns[1 - p.team][0]) - p.pos;
+		wantYaw = std::atan2(d.y, d.x) + std::sin(g.now * .8f + p.id * 2) * .9f;
+		crouch = p.id % 3 == 0;
+	} else if (!a.wantMove) wantYaw = a.yaw + std::sin(g.now * .7f + p.id) * .5f; // look around
 	float turn = L.turn * RAD * dt;
 	if (visible) {
 		V3 aim = torso(*foe);

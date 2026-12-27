@@ -1,5 +1,6 @@
 #include "game.h"
 #include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <zlib.h>
 
@@ -86,17 +87,20 @@ void Game::newMap() {
 	mapSerial = cfg.seed && !mapSerial ? cfg.seed : (uint32_t)rng()();
 	map = Map();
 	bool loaded = false;
-	if (!cfg.mapFile.empty()) {
-		std::ifstream f(cfg.mapFile, std::ios::binary);
+	info = MapInfo();
+	if (!cfg.rotation.empty()) {
+		const std::string file = cfg.rotation[mapIndex++ % cfg.rotation.size()];
+		std::ifstream f(std::filesystem::u8path(file), std::ios::binary);
 		std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), {});
 		loaded = !d.empty() && map.fromVxl(d);
 		if (!loaded) {
-			printf("Nem sikerült betölteni a pályát: %s - helyette generálok egyet.\n", cfg.mapFile.c_str());
+			printf("Nem sikerült betölteni a pályát: %s - helyette generálok egyet.\n", file.c_str());
 			map = Map();
-		} else map.name = cfg.mapFile;
+		} else info = readMapInfo(file), map.name = info.name, map.fog = info.fog;
 	}
 	if (!loaded) map.generate(mapSerial, cfg.theme >= 0 ? cfg.theme : (int)(mapSerial % 3));
-	placeBases();
+	arena = loaded && info.arena();
+	arena ? arenaLoad() : placeBases();
 	nav.reset();
 	navd.reset();
 	nades.clear();
@@ -110,8 +114,10 @@ void Game::newMap() {
 	balanceBots();
 	for (auto& p : pl)
 		if (p.used && p.peer) sendMap(p, true);
-	for (auto& p : pl)
-		if (p.active()) spawn(p);
+	if (arena) prepareRound(12);
+	else
+		for (auto& p : pl)
+			if (p.active()) spawn(p);
 }
 static V3 onGround(const Map& m, float x, float y) { return {x, y, (float)m.top((int)x, (int)y)}; }
 static V3 dryFlatSpot(const Map& map, float x, float y) {
@@ -130,12 +136,22 @@ static V3 dryFlatSpot(const Map& map, float x, float y) {
 	}
 	return onGround(map, x, y);
 }
+static V3 settle(const Map& m, V3 p) {
+	int x = (int)p.x, y = (int)p.y, z = (int)p.z;
+	while (z > 1 && m.solid(x, y, z)) z--;
+	while (z < 63 && !m.solid(x, y, z)) z++;
+	return {p.x, p.y, (float)z};
+}
 void Game::placeFlag(int t) {
+	if (info.flag[t].x > 0) {
+		flagPos[t] = settle(map, info.flag[t]);
+		return;
+	}
 	flagPos[t] = dryFlatSpot(map, basePos[t].x + (t ? -1 : 1) * rnd(8, 26), basePos[t].y + (rndi(0, 1) ? 1 : -1) * rnd(26, 60));
 }
 void Game::placeBases() {
 	for (int t = 0; t < 2; t++) {
-		basePos[t] = dryFlatSpot(map, t ? 402.5f : 110.5f, 256.5f);
+		basePos[t] = info.base[t].x > 0 ? settle(map, info.base[t]) : dryFlatSpot(map, t ? 402.5f : 110.5f, 256.5f);
 		placeFlag(t);
 	}
 }
@@ -145,7 +161,7 @@ V3 Game::spawnPoint(int team) {
 		if (x < 4 || y < 4 || x > 507 || y > 507) continue;
 		int z = map.top(x, y);
 		if (z >= 62 || z < 5) continue;
-		if (navd && navd->distance(1 - team, 0, x, y, z) == NavData::FAR_) continue; // treetop or closed-in spot
+		if (navd && navd->distance((1 - team) * NavData::LANES, x, y, z) == NavData::FAR_) continue; // treetop or closed-in spot
 		int around = 63;
 		for (int dx = -1; dx <= 1; dx++)
 			for (int dy = -1; dy <= 1; dy++) around = std::min(around, std::abs(map.top(x + dx, y + dy) - z) > 2 ? 0 : 63);
@@ -270,7 +286,7 @@ void Game::onPacket(Player& p, const uint8_t* d, size_t n) {
 		} break;
 		case 5: { // the client reports whom it hit
 			int id = r.b(), type = r.b();
-			if (!r.ok || id >= MAXP || type > HIT_MELEE || !p.alive || roundEnd) break;
+			if (!r.ok || id >= MAXP || type > HIT_MELEE || !p.alive || roundEnd || (arena && phase != FIGHT)) break;
 			Player& v = pl[id];
 			if (!v.active() || !v.alive || v.team == p.team || (type == HIT_MELEE && (v.pos - p.pos).len() > 6)) break;
 			int dmg = type == HIT_MELEE ? 80 : WEAPONS[p.weapon].dmg[type];
@@ -311,6 +327,7 @@ void Game::onPacket(Player& p, const uint8_t* d, size_t n) {
 			int act = r.b();
 			I3 c{(int)r.i(), (int)r.i(), (int)r.i()};
 			if (!r.ok || !p.alive || !Map::inXY(c.x, c.y) || c.z < 0 || c.z > 62) break;
+			if (arena) break; // the classic arena servers allowed neither building nor digging
 			V3 cv(c.x + .5f, c.y + .5f, c.z + .5f);
 			if (act == 0) {
 				if (p.blocks <= 0 || c.z > 61 || map.solid(c.x, c.y, c.z) || (cv - p.pos).len() > 8) break;
@@ -328,7 +345,7 @@ void Game::onPacket(Player& p, const uint8_t* d, size_t n) {
 		case 14: {
 			r.b();
 			I3 a{(int)r.i(), (int)r.i(), (int)r.i()}, b{(int)r.i(), (int)r.i(), (int)r.i()};
-			if (r.ok && p.alive) buildLine(p, a, b);
+			if (r.ok && p.alive && !arena) buildLine(p, a, b);
 		} break;
 		case 17: {
 			r.b();
@@ -361,12 +378,18 @@ void Game::onPacket(Player& p, const uint8_t* d, size_t n) {
 			p.team = t;
 			balanceBots();
 			if (t > 1) spawn(p);
+			else if (arena) phase == FIGHT && onlyHuman(p) ? prepareRound(10) : spawn(p);
 			else p.respawnAt = now + 1;
 		} break;
 		case 30: {
 			r.b();
 			int w = r.b();
-			if (!r.ok || !p.joined || w > 2 || w == p.weapon) break;
+			if (!r.ok || !p.joined || w > 2 || (w == p.weapon && p.nextWeapon < 0)) break;
+			if (arena && phase != PREP) { // no need to die for it
+				p.nextWeapon = w;
+				if (p.alive) system("Az új fegyvert a következő körben kapod meg.", p.peer);
+				break;
+			}
 			if (p.alive) {
 				dropFlag(p), kill(p, p.id, KILL_CLASS);
 				p.respawnAt = now + 1;
@@ -392,12 +415,13 @@ void Game::command(Player& p, std::string line) {
 			system("Csapatonként " + std::to_string(n) + " játékos.");
 		} else system("Használat: /botok 1-12 (játékos csapatonként)", p.peer);
 	} else if (cmd == "palya" || cmd == "map") {
+		if (!arg.empty()) nextMapNamed(arg);
 		if (!roundEnd) system("Új pálya 3 másodperc múlva..."), roundEnd = now + 3;
 	} else if (cmd == "kill" || cmd == "halal") {
 		if (p.alive) dropFlag(p), kill(p, p.id, KILL_FALL);
 	} else {
 		system("/szint 1-4: a botok nehézsége   /botok 1-12: csapatlétszám", p.peer);
-		system("/palya: új pálya   /kill: újraéledés", p.peer);
+		system("/palya: következő pálya   /palya név: egy bizonyos pálya   /kill: újraéledés", p.peer);
 	}
 }
 
@@ -411,12 +435,18 @@ void Game::onJoin(Player& p, int team, int weapon, const std::string& name) {
 	p.joined = true;
 	printf("%s csatlakozott.\n", p.name.c_str());
 	balanceBots();
-	spawn(p);
-	system("Üdv, " + p.name + "! Szerezd meg az ellenfél aktatáskáját, és vidd haza a sátrunkhoz!", p.peer);
+	if (arena && p.team < 2 && onlyHuman(p)) prepareRound(12);
+	else spawn(p);
+	if (arena) {
+		system("Üdv, " + p.name + "! Aréna: körönként egy életed van, az utolsó talpon maradt csapat nyer.", p.peer);
+		system("Pálya: " + map.name + (info.author.empty() ? "" : ", készítette: " + info.author), p.peer);
+	} else system("Üdv, " + p.name + "! Szerezd meg az ellenfél aktatáskáját, és vidd haza a sátrunkhoz!", p.peer);
 	system(std::string("Botok: ") + LEVEL[cfg.difficulty] + ". Parancsok: /segitseg", p.peer);
 }
 void Game::spawn(Player& p) {
-	V3 at = p.team < 2 ? spawnPoint(p.team) : V3(256, 256, 20);
+	if (arena && phase == FIGHT && p.team < 2) return spawnDead(p);
+	if (p.nextWeapon >= 0) p.weapon = p.nextWeapon, p.nextWeapon = -1;
+	V3 at = p.team > 1 ? V3(256, 256, 20) : arena ? arenaSpawn(p.team) : spawnPoint(p.team);
 	p.alive = p.team < 2;
 	p.pos = at + V3(0, 0, -2.4f);
 	p.vel = V3();
@@ -584,7 +614,7 @@ void Game::fireBotWeapon(Player& p) {
 		if (who >= 0) {
 			dmg[who] += w.dmg[part];
 			head[who] |= part == HIT_HEAD;
-		} else if (hitWall && !brokeBlock && cell.z < 62 && rnd() < (p.weapon ? .3f : .5f)) {
+		} else if (hitWall && !brokeBlock && cell.z < 62 && !arena && rnd() < (p.weapon ? .3f : .5f)) {
 			// roughly every 2nd-3rd bullet removes the block it lands in
 			brokeBlock = true;
 			broadcast(Packet(13).b(p.id).b(1).i(cell.x).i(cell.y).i(cell.z));
@@ -596,7 +626,7 @@ void Game::fireBotWeapon(Player& p) {
 }
 
 void Game::damage(Player& v, Player& by, int amount, int type, V3 from) {
-	if (!v.alive || roundEnd) return;
+	if (!v.alive || roundEnd || (arena && phase != FIGHT)) return;
 	v.hp -= amount;
 	v.lastHurt = now;
 	if (v.hp <= 0) {
@@ -612,8 +642,9 @@ void Game::kill(Player& v, int by, int type) {
 	v.hp = 0;
 	v.reloading = false;
 	v.input = v.winput = 0;
-	v.respawnAt = now + cfg.respawn;
-	broadcast(Packet(16).b(v.id).b(by).b(type).b(cfg.respawn));
+	int wait = arena ? 0 : cfg.respawn;
+	v.respawnAt = arena && phase != PREP ? 1e9f : now + wait;
+	broadcast(Packet(16).b(v.id).b(by).b(type).b(wait));
 	if (type == KILL_FALL) stats.falls++;
 	if (by == v.id) return;
 	Player& k = pl[by];
@@ -784,6 +815,7 @@ void Game::explode(const Grenade& g) {
 	}
 	I3 c{(int)std::floor(g.pos.x), (int)std::floor(g.pos.y), (int)std::floor(g.pos.z)};
 	if (!Map::inXY(c.x, c.y) || c.z < 0 || c.z > 63) return;
+	if (arena) return;
 	broadcast(Packet(13).b(g.owner).b(3).i(c.x).i(c.y).i(c.z));
 	std::vector<I3> cells;
 	for (int x = -1; x <= 1; x++)
@@ -804,7 +836,7 @@ void Game::dropFlag(Player& p) {
 	}
 }
 void Game::updateObjectives() {
-	if (roundEnd) return;
+	if (roundEnd || arena) return;
 	for (auto& p : pl) {
 		if (!p.active() || !p.alive) continue;
 		V3 feet(p.pos.x, p.pos.y, p.feet());
@@ -864,12 +896,15 @@ void Game::tick(float dt) {
 	if (roundEnd && now >= roundEnd) newMap();
 	if (now >= nextNav && nav.wantsInput()) {
 		nextNav = now + .5f;
-		V3 g[4];
-		for (int t = 0; t < 2; t++) {
-			g[t] = carrier[t] >= 0 ? V3(pl[carrier[t]].pos.x, pl[carrier[t]].pos.y, pl[carrier[t]].feet()) : flagPos[t];
-			g[2 + t] = basePos[t];
+		NavInput in;
+		in.bits = map.bits, in.seed = mapSerial;
+		if (arena) arenaTargets(in);
+		else for (int t = 0; t < 2 * NavData::LANES; t++) {
+			int f = t / NavData::LANES;
+			in.targets[t] = carrier[f] >= 0 ? V3(pl[carrier[f]].pos.x, pl[carrier[f]].pos.y, pl[carrier[f]].feet()) : flagPos[f];
+			in.targets[t + 2 * NavData::LANES] = basePos[f];
 		}
-		nav.submit(map.bits, g, mapSerial);
+		nav.submit(std::move(in));
 	}
 	navd = nav.get();
 	for (auto& p : pl) {
@@ -884,6 +919,7 @@ void Game::tick(float dt) {
 	}
 	updateGrenades(dt);
 	updateObjectives();
+	if (arena) arenaTick();
 	if (now >= nextUpdate) {
 		nextUpdate = now + 1 / 30.f;
 		sendWorld();

@@ -6,14 +6,30 @@ Offline botszerver a klasszikus Ace of Spades 0.75-höz. Az eredeti, 2012-es kli
 ## Indítás (Windows)
 
 1. Csomagold ki az egész zipet egy mappába.
-2. Indítsd el a `JatekBotokkal.exe` fájlt. Ez elindítja a szervert és a játékot is.
-3. Írd be a neved, Enter, majd válassz csapatot és fegyvert az 1-2-3 gombokkal.
-   A fekete ablakot hagyd nyitva; a játékkal együtt bezárul. Kilépés: Esc, majd Y.
+2. Indítsd el a `JatekBotokkal.exe` fájlt: megnyílik a szerverlista.
+3. Kattints egy szerverre. Elindul a játék; írd be a neved, Enter, majd válassz csapatot és fegyvert az 1-2-3 gombokkal.
+4. Kilépés: Esc, majd Y. Ilyenkor a szerverlista jön vissza.
+
+A lista tetején szűrhetsz módra, és állíthatod a botok erejét meg a csapatlétszámot.
 
 Felbontás, teljes képernyő (`windowed = 0`), egérérzékenység: `config.ini`. Gombok: `controls.ini`.
 
 Meglévő telepítéshez elég a `JatekBotokkal.exe`-t és a `botok.ini`-t a `client.exe` mellé másolni.
 Maga a játék nincs ebben a tárolóban; az eredeti 0.75-öst a buildandshoot.com listázza.
+
+## Játékmódok
+
+**Aréna**: mindkét csapat zárt kapu mögött kezd. A visszaszámlálás után a kapuk egyszerre nyílnak, a kör végéig
+nincs újraéledés, és az a csapat kap pontot, amelyiknek marad élő játékosa. Egy kör legfeljebb 3 perc (ha már elestél,
+legfeljebb 45 másodperc van hátra). Építeni és ásni nem lehet. A fegyvercsere a következő körben lép életbe.
+
+**CTF**: a szokásos aktatáska-lopás, régi pályákon vagy mindig újonnan generált tájon.
+
+## Pályák
+
+A lista a `palyak` mappából készül: minden `.vxl` egy szerver, a mellé tett azonos nevű `.txt` a pálya
+pyspades-féle leírása. Ha abban `'arena': True` és a két csapat kezdőhelye szerepel, a pálya aréna lesz, különben CTF.
+Bármikor tehetsz be újakat. A pályák a saját készítőik munkái, ezért ebben a tárolóban nincsenek benne.
 
 ## Beállítások
 
@@ -24,7 +40,8 @@ Játék közben a chatbe (T) írva:
 |---|---|
 | `/szint 1-4` | könnyű, normál, nehéz, brutális |
 | `/botok 1-12` | játékosok száma csapatonként |
-| `/palya` | új pálya |
+| `/palya` | következő pálya |
+| `/palya név` | a megadott nevű pálya, ugyanabból a módból |
 | `/kill` | újraéledés |
 
 ## Fordítás
@@ -34,8 +51,9 @@ Windowsra, Linuxról (`mingw-w64`, `libz-mingw-w64-dev`): add hozzá a
 `-DCMAKE_TOOLCHAIN_FILE=cmake-mingw.cmake` kapcsolót.
 
 Teszt: `JatekBotokkal --szimulacio=900` gyorsított, csak botos meccset játszik le;
+(`--palya=palyak\valami.vxl` egy adott pályán);
 a `client_test` egy futó szerverhez csatlakozva ellenőrzi a játékmenetet
-(`KLASSZIKUS=1` környezeti változóval az eredeti kliens viselkedését utánozza).
+(`KLASSZIKUS=1` környezeti változóval az eredeti kliens viselkedését utánozza, `ARENA=1`: aréna szabályai `--pontlimit=2` mellett).
 
 ## Licenc
 

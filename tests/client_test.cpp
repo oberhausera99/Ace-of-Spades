@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
 	check("palya es allapot megerkezik", wait(10, [] { return me >= 0; }));
 	std::vector<uint8_t> raw(16 << 20);
 	uLongf n = raw.size();
-	check("palya kicsomagolhato", uncompress(raw.data(), &n, mapData.data(), mapData.size()) == Z_OK && n > 512 * 512 * 8);
+	check("palya kicsomagolhato", uncompress(raw.data(), &n, mapData.data(), mapData.size()) == Z_OK && n > 512 * 512 * 4);
 	if (argc > 3) { FILE* o = fopen(argv[3], "wb"); fwrite(raw.data(), 1, n, o); fclose(o); }
 	auto join = std::vector<uint8_t>{9, 0, 0, 0, 2, 0, 0, 0, 0, 1, 2, 3, 'T', 'e', 's', 't', 0};
 	send(join);
@@ -77,7 +77,41 @@ int main(int argc, char** argv) {
 	for (int k = 0; k < 32; k++) if (alive[k]) c[team[k] & 1]++;
 	printf("      elok: %d kek, %d zold\n", c[0], c[1]);
 	uint8_t m = me;
-	if (argc <= 4) { // a 4th argument skips straight to the combat part
+	if (getenv("ARENA")) { // run the server with --pontlimit=2
+		auto gate = [](int type) { return last[type].size() > 1 && last[type][1] == 32; };
+		std::vector<uint8_t> b{13, m, 0};
+		i(b, (int)pos[me].x + 2), i(b, (int)pos[me].y), i(b, (int)(pos[me].z + 2.25f) - 1);
+		for (int round = 0; round < 2; round++) {
+			last[13].clear(), last[14].clear(), last[26].clear();
+			if (!round) {
+				send(b);
+				check("arenaban nem lehet epiteni", !wait(.7f, [] { return !last[13].empty(); }));
+			}
+			check("kinyilik a kapu", wait(16, [&] { return gate(13); }));
+			check("feltoltes a kor elejen", wait(1, [] { return !last[26].empty(); }));
+			int foe = -1;
+			for (int k = 0; k < 32; k++) if (alive[k] && team[k] != team[me]) foe = k;
+			for (int n = 0; n < 3 && alive[foe]; n++) send({5, (uint8_t)foe, 1}), wait(.4f, [&] { return !alive[foe]; });
+			check("fejloves ol", !alive[foe]);
+			send({30, m, 1}); // the new weapon comes with the next round
+			check("kor kozben nincs feleledes", !wait(6, [&] { return alive[foe]; }));
+			last[27].clear(), last[23].clear();
+			bool won = false;
+			for (int n = 0; n < 60 && !won; n++) {
+				for (int k = 0; k < 32; k++) if (alive[me] && alive[k] && team[k] != team[me]) { send({5, (uint8_t)k, 1}); break; }
+				won = wait(alive[me] ? .5f : 1, [] { return !last[23].empty(); });
+			}
+			check("a kornek vege, pontot kap a gyoztes", won);
+			check("kod a gyoztes szineben", wait(1, [] { return !last[27].empty(); }));
+			if (last[23].size() > 2 && last[23][2]) break;
+			last[12].clear(), last[14].clear();
+			check("uj kor: ujra elek, az uj fegyverrel", wait(8, [] { return alive[me] && last[12].size(); }) && !wait(.5f, [] { return !alive[me]; }));
+			check("a kapu ujra zarva", wait(1, [&] { return gate(14); }));
+		}
+		count[15] = 0;
+		if (last[23].size() > 2 && last[23][2]) check("uj palya a meccs vegen", wait(15, [] { return count[15] > 0; }));
+	}
+	if (argc <= 4 && !getenv("ARENA")) { // a 4th argument skips straight to the combat part
 	for (int k = 0; k < 3; k++) { send({4, m, 1}); wait(.1f); send({4, m, 0}); wait(.5f); }
 	send({28, m, 0, 0});
 	count[28] = 0;

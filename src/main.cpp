@@ -1,4 +1,4 @@
-#include "game.h"
+#include "serverlist.h"
 #include <chrono>
 #include <csignal>
 #include <fstream>
@@ -21,7 +21,7 @@ static void setOption(Config& c, const std::string& k, const std::string& v) {
 	else if (k == "pontlimit") c.captureLimit = std::min(std::max(n, 1), 100);
 	else if (k == "ujraeledes") c.respawn = std::min(std::max(n, 1), 60);
 	else if (k == "taj") c.theme = v == "zold" ? 0 : v == "sivatag" ? 1 : v == "tel" ? 2 : -1;
-	else if (k == "palya") c.mapFile = v;
+	else if (k == "palya") { if (!v.empty()) c.rotation = {v}; }
 	else if (k == "seed") c.seed = (unsigned)strtoul(v.c_str(), nullptr, 10);
 	else if (k == "port") c.port = n;
 	else if (k == "halozat") c.lan = yes;
@@ -31,92 +31,84 @@ static void setOption(Config& c, const std::string& k, const std::string& v) {
 	else printf("Ismeretlen beállítás: %s\n", k.c_str());
 }
 
-int main(int argc, char** argv) {
-	std::string dir;
 #ifdef _WIN32
-	SetConsoleOutputCP(CP_UTF8);
-	char path[MAX_PATH];
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	dir = path;
-	dir = dir.substr(0, dir.find_last_of("\\/") + 1);
-	SetCurrentDirectoryA(dir.c_str());
-	SetConsoleTitleA("Ace of Spades - botszerver");
-	timeBeginPeriod(1);
+static void complain(const std::string& msg) {
+	wchar_t w[1024] = {0};
+	MultiByteToWideChar(CP_UTF8, 0, msg.c_str(), -1, w, 1023);
+	MessageBoxW(nullptr, w, L"Ace of Spades botokkal", MB_ICONWARNING | MB_SETFOREGROUND);
+}
+static HANDLE launchClient(const Config& cfg) {
+	std::string exe = cfg.gameExe;
+	auto exists = [](const std::string& f) { return GetFileAttributesA(f.c_str()) != INVALID_FILE_ATTRIBUTES; };
+	if (exe.empty() || exe == "auto") {
+		exe = "client.exe";
+		for (const char* c : {"ZeroSpades.exe", "C:\\Ace of Spades\\ZeroSpades.exe", "C:\\Ace of Spades\\client.exe", "client.exe"})
+			if (exists(c)) exe = c; // the last match wins: the original client next to us comes first
+	}
+	// The original client only understands the address as a number, after a dash.
+	size_t sl = exe.find_last_of("\\/");
+	std::string folder = sl == std::string::npos ? "" : exe.substr(0, sl), base = exe.substr(sl == std::string::npos ? 0 : sl + 1);
+	for (char& c : base) c = (char)tolower((unsigned char)c);
+	std::string cmd = "\"" + exe + "\" " + (base == "client.exe" ? "-" : "") + "aos://16777343:" + std::to_string(cfg.port);
+	STARTUPINFOA si{};
+	si.cb = sizeof si;
+	PROCESS_INFORMATION pi{};
+	if (!CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, folder.empty() ? nullptr : folder.c_str(), &si, &pi)) {
+		complain("Nem találom a játékot (" + exe + ").\n\nMásold ezt a programot a client.exe mellé!");
+		return nullptr;
+	}
+	CloseHandle(pi.hThread);
+	return pi.hProcess;
+}
 #endif
-	setvbuf(stdout, nullptr, _IONBF, 0);
-	Config cfg;
-	std::ifstream ini("botok.ini");
-	for (std::string line; std::getline(ini, line);) {
-		line = trim(line);
-		size_t e = line.find('=');
-		if (line.empty() || line[0] == ';' || line[0] == '#' || e == std::string::npos) continue;
-		setOption(cfg, trim(line.substr(0, e)), trim(line.substr(e + 1)));
-	}
-	float speedTest = 0;
-	for (int i = 1; i < argc; i++) { // --kulcs=ertek
-		std::string s = argv[i];
-		size_t e = s.find('=');
-		if (s.rfind("--szimulacio=", 0) == 0) speedTest = (float)atof(s.c_str() + 13), cfg.launch = false;
-		else if (s.rfind("--", 0) == 0 && e != std::string::npos) setOption(cfg, s.substr(2, e - 2), s.substr(e + 1));
-	}
-	printf("=== Ace of Spades botszerver ===\n");
-	if (enet_initialize() != 0) return 1;
-	std::signal(SIGINT, [](int) { g_quit = 1; });
-	auto game = std::make_unique<Game>();
-	if (!game->start(cfg)) {
-		printf("\nA %d-es port foglalt: valószínűleg már fut egy botszerver. Zárd be, és próbáld újra!\n", cfg.port);
-#ifdef _WIN32
-		if (cfg.launch) Sleep(8000);
-#endif
-		return 1;
-	}
+
+// Headless bots-only match for testing, faster than real time.
+static void simulate(Game& game, float seconds) {
 	const float DT = 1 / 60.f;
-	if (speedTest > 0) { // headless bots-only match for testing, faster than real time
-		while (!game->navd) game->nav.wantsInput() ? (void)game->tick(DT) : (void)std::this_thread::sleep_for(std::chrono::milliseconds(5)), game->navd = game->nav.get();
-		float travelled = 0;
-		std::vector<V3> last(Game::MAXP);
-		for (int i = 0; game->now < speedTest; i++) {
-			game->tick(DT);
-			if (i % 60 == 0) {
-				game->service(0);
-				for (auto& p : game->pl) {
-					float d = (p.pos - last[p.id]).len2D();
-					if (p.alive && d < 12) travelled += d;
-					last[p.id] = p.pos;
-				}
-				std::this_thread::sleep_for(std::chrono::milliseconds(12)); // let the route planner keep up
-			}
+	while (!game.navd) {
+		if (game.nav.wantsInput()) game.tick(DT);
+		else std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		game.navd = game.nav.get();
+	}
+	float travelled = 0;
+	std::vector<V3> last(Game::MAXP);
+	for (int i = 0; game.now < seconds; i++) {
+		game.tick(DT);
+		if (i % 60) continue;
+		game.service(0);
+		for (auto& p : game.pl) {
+			float d = (p.pos - last[p.id]).len2D();
+			if (p.alive && d < 12) travelled += d;
+			last[p.id] = p.pos;
 		}
-		auto& s = game->stats;
-		printf("ido=%.0f kills=%d shots=%d hits=%d pickups=%d captures=%d score=%d:%d walls=%d nades=%d stuck=%d digs=%d falls=%d travelled=%.0f\n", game->now, s.kills, s.shots, s.hits, s.pickups,
-		       s.captures, game->teamScore[0], game->teamScore[1], s.walls, s.nades, s.stuck, s.digs, s.falls, travelled);
+		std::this_thread::sleep_for(std::chrono::milliseconds(12)); // let the route planner keep up
+	}
+	auto& s = game.stats;
+	printf("ido=%.0f kills=%d shots=%d hits=%d pickups=%d captures=%d score=%d:%d walls=%d nades=%d stuck=%d digs=%d falls=%d travelled=%.0f korok=%d dontetlen=%d kornyezet=%d\n",
+	       game.now, s.kills, s.shots, s.hits, s.pickups, s.captures, game.teamScore[0], game.teamScore[1], s.walls, s.nades, s.stuck, s.digs, s.falls, travelled, s.rounds, s.ties, s.env);
+}
+
+// Runs one server until the client is closed (or for ever without one).
+static bool play(Config cfg, float simulation) {
+	auto game = std::make_unique<Game>();
+	game->verbose = simulation > 0;
+	bool ok = game->start(cfg);
+	for (int i = 0; !ok && cfg.launch && i < 20; i++) cfg.port++, ok = game->start(cfg); // somebody else has the port
+	if (!ok) {
+		printf("\nA %d-es port foglalt: valószínűleg már fut egy botszerver.\n", cfg.port);
+		return false;
+	}
+	if (simulation > 0) {
+		simulate(*game, simulation);
 		game->shutdown();
-		return 0;
+		return true;
 	}
 	printf("%d botos csapatok, nehézség: %d. Cím: aos://16777343:%d\n", cfg.perTeam, cfg.difficulty, cfg.port);
 #ifdef _WIN32
 	HANDLE proc = nullptr;
-	if (cfg.launch) {
-		std::string exe = cfg.gameExe;
-		auto exists = [](const std::string& f) { return GetFileAttributesA(f.c_str()) != INVALID_FILE_ATTRIBUTES; };
-		if (exe.empty() || exe == "auto") {
-			exe = "client.exe";
-			for (const char* c : {"ZeroSpades.exe", "C:\\Ace of Spades\\ZeroSpades.exe", "C:\\Ace of Spades\\client.exe", "client.exe"})
-				if (exists(c)) exe = c; // the last match wins: the original client next to us comes first
-		}
-		// The original client only understands the address as a number, after a dash.
-		size_t sl = exe.find_last_of("\\/");
-		std::string folder = sl == std::string::npos ? "" : exe.substr(0, sl), base = exe.substr(sl == std::string::npos ? 0 : sl + 1);
-		for (char& c : base) c = (char)tolower((unsigned char)c);
-		std::string cmd = "\"" + exe + "\" " + (base == "client.exe" ? "-" : "") + "aos://16777343:" + std::to_string(cfg.port);
-		STARTUPINFOA si{};
-		si.cb = sizeof si;
-		PROCESS_INFORMATION pi{};
-		if (CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, folder.empty() ? nullptr : folder.c_str(), &si, &pi)) {
-			proc = pi.hProcess;
-			CloseHandle(pi.hThread);
-			printf("A játék indul... Ezt az ablakot hagyd nyitva, a játékkal együtt magától bezárul.\n");
-		} else printf("Nem találom a játékot (%s). Másold ezt a programot a client.exe mellé!\nAddig is fut a szerver, kézzel is csatlakozhatsz.\n", exe.c_str());
+	if (cfg.launch && !(proc = launchClient(cfg))) {
+		game->shutdown();
+		return false;
 	}
 #endif
 	using clk = std::chrono::steady_clock;
@@ -126,12 +118,71 @@ int main(int argc, char** argv) {
 		game->service(1);
 		auto t = clk::now();
 		if (t - next > std::chrono::milliseconds(500)) next = t; // the computer slept
-		while (next <= t) game->tick(DT), next += step;
+		while (next <= t) game->tick(1 / 60.f), next += step;
 #ifdef _WIN32
 		if (proc && WaitForSingleObject(proc, 0) == WAIT_OBJECT_0) break;
 #endif
 	}
+#ifdef _WIN32
+	if (proc) CloseHandle(proc);
+#endif
 	game->shutdown();
+	return true;
+}
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+	wchar_t path[MAX_PATH];
+	GetModuleFileNameW(nullptr, path, MAX_PATH);
+	if (wchar_t* e = wcsrchr(path, L'\\')) *e = 0;
+	SetCurrentDirectoryW(path);
+	timeBeginPeriod(1);
+#endif
+	Config cfg;
+	std::string direct; // name of a server to start without showing the list
+	std::ifstream ini("botok.ini");
+	for (std::string line; std::getline(ini, line);) {
+		line = trim(line);
+		size_t e = line.find('=');
+		if (line.empty() || line[0] == ';' || line[0] == '#' || e == std::string::npos) continue;
+		setOption(cfg, trim(line.substr(0, e)), trim(line.substr(e + 1)));
+	}
+	ini.close();
+	float simulation = 0;
+	for (int i = 1; i < argc; i++) { // --kulcs=ertek
+		std::string s = argv[i];
+		size_t e = s.find('=');
+		if (s.rfind("--szimulacio=", 0) == 0) simulation = (float)atof(s.c_str() + 13), cfg.launch = false;
+		else if (s.rfind("--szerver=", 0) == 0) direct = s.substr(10);
+		else if (s.rfind("--", 0) == 0 && e != std::string::npos) setOption(cfg, s.substr(2, e - 2), s.substr(e + 1));
+	}
+#ifdef _WIN32
+	if (!cfg.launch && !GetConsoleWindow() && AllocConsole()) { // server only: something has to be visible
+		freopen("CONOUT$", "w", stdout);
+		SetConsoleOutputCP(CP_UTF8);
+		SetConsoleTitleA("Ace of Spades - botszerver");
+	}
+#endif
+	setvbuf(stdout, nullptr, _IONBF, 0);
+	if (enet_initialize() != 0) return 1;
+	std::signal(SIGINT, [](int) { g_quit = 1; });
+	auto servers = makeServers("palyak");
+	auto use = [&](int i) {
+		Config c = cfg;
+		c.rotation = servers[i].rotation, c.theme = servers[i].theme;
+		return c;
+	};
+	int chosen = -1;
+	if (!direct.empty())
+		for (int i = (int)servers.size() - 1; i >= 0; i--)
+			if (servers[i].name.find(direct) != std::string::npos) chosen = i;
+	bool ok = true;
+#ifdef _WIN32
+	if (cfg.launch && chosen < 0 && cfg.rotation.empty()) {
+		for (int sel = 0; (sel = pickServer(servers, cfg, sel)) >= 0;) play(use(sel), 0);
+	} else
+#endif
+		ok = play(chosen >= 0 ? use(chosen) : cfg, simulation);
 	enet_deinitialize();
-	return 0;
+	return ok ? 0 : 1;
 }
