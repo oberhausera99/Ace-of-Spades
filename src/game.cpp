@@ -91,8 +91,7 @@ void Game::newMap() {
 	info = MapInfo();
 	if (!cfg.rotation.empty()) {
 		const std::string file = cfg.rotation[mapIndex++ % cfg.rotation.size()];
-		std::ifstream f(std::filesystem::u8path(file), std::ios::binary);
-		std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), {});
+		std::vector<uint8_t> d = readMapFile(file);
 		loaded = !d.empty() && map.fromVxl(d);
 		if (!loaded) {
 			printf("Nem sikerült betölteni a pályát: %s - helyette generálok egyet.\n", file.c_str());

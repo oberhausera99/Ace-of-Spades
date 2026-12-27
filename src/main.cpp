@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
 	}
 #endif
 #ifdef _WIN32
-	if (cfg.launch && update && !updated && updateFiles(source)) return 0;
+	if (cfg.launch && update && updateFiles(source, updated)) return 0;
 	if (cfg.launch && oldSettings) { // a botok.ini from before 16 a side
 		cfg.perTeam = 16;
 		saveOption("csapatletszam", "16");

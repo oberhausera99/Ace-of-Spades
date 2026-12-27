@@ -1,11 +1,23 @@
 // The server browser, in the spirit of the old buildandshoot.com list.
 #include "serverlist.h"
 #include "update.h"
+#include <filesystem>
 #include <fstream>
 
 std::vector<ServerEntry> makeServers(const std::string& mapDir) {
 	std::vector<ServerEntry> r;
 	auto maps = listMaps(mapDir);
+	// The rotation of the old aloha.pk server, as its description listed it in 2012.
+	ServerEntry top;
+	for (const char* n : {"minideckarena", "avstorage", "indiaarena", "generator2", "planeassault", "avseafort_aloha", "prisonbreak", "nuketown_aloha",
+	                      "avsmallfortress", "facingworldsarena", "blueresort", "rigReloaded", "abandonedstronghold_aloha"})
+		for (auto& i : maps)
+			if (i.arena() && std::filesystem::u8path(i.file).stem().u8string() == n) {
+				if (top.rotation.empty()) top.map = i.name;
+				top.rotation.push_back(i.file);
+			}
+	top.name = "aloha.pk arena (top10)", top.mode = "arena";
+	if (!top.rotation.empty()) r.push_back(top);
 	for (bool arena : {true, false}) {
 		std::vector<const MapInfo*> m;
 		for (auto& i : maps)

@@ -1,4 +1,5 @@
 // Self update. lista.txt holds a line for each file: sha256, name in the source folder, path next to us.
+// Maps come straight from the public archive they are kept in: there the name is a full address.
 #ifdef _WIN32
 #include "update.h"
 #include <fstream>
@@ -68,6 +69,13 @@ bool plain(const std::string& s) { // letters, digits, . _ - only
 		if (!isalnum((unsigned char)c) && c != '.' && c != '_' && c != '-') return false;
 	return !s.empty() && s[0] != '.';
 }
+const std::string ARCHIVE = "https://raw.githubusercontent.com/Shoot-and-Destroy/maps/";
+bool fromArchive(const std::string& s, const std::string& path) {
+	if (s.rfind(ARCHIVE, 0) != 0 || path.rfind("palyak/", 0) != 0 || s.find("..") != std::string::npos) return false;
+	for (char c : s.substr(ARCHIVE.size()))
+		if (c != '/' && !plain(std::string("a") + c)) return false;
+	return true;
+}
 bool allowed(const std::string& p) { // only our own files and the maps, never the settings or anything outside
 	return p == SELF || p == "OLVASSEL-botok.txt" || (p.rfind("palyak/", 0) == 0 && plain(p.substr(7)));
 }
@@ -84,7 +92,7 @@ struct Notice { // shown only when there is something to download
 };
 } // namespace
 
-bool updateFiles(const std::string& source) {
+bool updateFiles(const std::string& source, bool filesOnly) {
 	for (int i = 0; i < 20 && GetFileAttributesA(OLD) != INVALID_FILE_ATTRIBUTES && !DeleteFileA(OLD); i++) Sleep(50);
 	std::string list, line;
 	if (!fetch(source + "lista.txt", list, 1 << 20, 3000)) return false; // offline: play with what we have
@@ -94,10 +102,10 @@ bool updateFiles(const std::string& source) {
 	while (std::getline(in, line)) {
 		std::istringstream f(line);
 		std::string sum, name, path, data;
-		if (!(f >> sum >> name >> path) || sum.size() != 64 || !plain(name) || !allowed(path) || sha256(slurp(path)) == sum) continue;
+		if (!(f >> sum >> name >> path) || sum.size() != 64 || !(plain(name) || fromArchive(name, path)) || !allowed(path) || (filesOnly && path == SELF) || sha256(slurp(path)) == sum) continue;
 		notice.show();
 		// A wrong sum means a damaged or half published file; the next start tries again.
-		if (!fetch(source + name, data, 64 << 20, 10000) || sha256(data) != sum) continue;
+		if (!fetch(plain(name) ? source + name : name, data, 64 << 20, 10000) || sha256(data) != sum) continue;
 		std::string tmp = path + ".uj";
 		if (path.rfind("palyak/", 0) == 0) CreateDirectoryA("palyak", nullptr);
 		{

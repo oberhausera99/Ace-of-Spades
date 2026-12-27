@@ -1,5 +1,7 @@
 #include "mapinfo.h"
+#include "ngmap.h"
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 namespace fs = std::filesystem;
@@ -46,6 +48,20 @@ static std::string text(const std::string& s, const std::string& name) {
 	if (p == std::string::npos || s[p] == '\n') return "";
 	size_t e = s.find_first_of(std::string(1, s[p]) + "\n", p + 1);
 	return e == std::string::npos ? "" : s.substr(p + 1, e - p - 1);
+}
+
+std::vector<uint8_t> readMapFile(const std::string& file) {
+	std::ifstream f(fs::u8path(file), std::ios::binary);
+	std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), {});
+	if (!ngmap_version(d.data(), d.size()) || fs::u8path(file).extension() != ".ngmap") return d;
+	uint8_t* vxl = nullptr;
+	size_t size = 0;
+	int w = 0, h = 0, z = 0;
+	int err = ngmap_decode(d.data(), d.size(), &vxl, &size, &w, &h, &z);
+	d.clear();
+	if (!err && w == 512 && h == 512 && z == 64) d.assign(vxl, vxl + size);
+	if (!err) free(vxl);
+	return d;
 }
 
 MapInfo readMapInfo(const std::string& vxl) {
@@ -113,7 +129,7 @@ std::vector<MapInfo> listMaps(const std::string& dir) {
 	for (auto& e : fs::directory_iterator(fs::u8path(dir), ec)) {
 		std::string ext = e.path().extension().u8string();
 		for (char& c : ext) c = (char)tolower((unsigned char)c);
-		if (ext == ".vxl") r.push_back(readMapInfo(e.path().u8string()));
+		if (ext == ".vxl" || ext == ".ngmap") r.push_back(readMapInfo(e.path().u8string()));
 	}
 	std::sort(r.begin(), r.end(), [](const MapInfo& a, const MapInfo& b) { return a.name < b.name; });
 	return r;
